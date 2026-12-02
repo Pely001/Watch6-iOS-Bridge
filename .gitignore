@@ -1,0 +1,15 @@
+.gradle/
+build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+dist/
+installer/platform-tools/
+installer/*.zip
+installer/*.apk
+.idea/
+*.iml
+*.apk
+*.aab
+.DS_Store

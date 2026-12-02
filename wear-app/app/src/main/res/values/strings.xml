@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">iOS Bridge</string>
+    <string name="channel_service_name">Serviço Ponte ANCS</string>
+    <string name="channel_service_desc">Mantém a conexão BLE persistente com o iPhone</string>
+    <string name="channel_alerts_name">Notificações do iPhone</string>
+    <string name="channel_alerts_desc">Alertas recebidos do iOS via ANCS</string>
+    <string name="channel_silent_name">Notificações Silenciosas iPhone</string>
+    <string name="channel_silent_desc">Notificações silenciosas ou pré-existentes do iOS</string>
+</resources>
