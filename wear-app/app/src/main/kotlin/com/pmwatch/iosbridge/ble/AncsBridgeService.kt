@@ -33,6 +33,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -41,6 +42,7 @@ import com.pmwatch.iosbridge.ancs.AncsDataSourceAssembler
 import com.pmwatch.iosbridge.ancs.AncsDataSourceFrame
 import com.pmwatch.iosbridge.ancs.AncsProtocol
 import com.pmwatch.iosbridge.ancs.AppBrandCatalog
+import com.pmwatch.iosbridge.ancs.ProcessedUidStore
 import com.pmwatch.iosbridge.model.AncsEventId
 import com.pmwatch.iosbridge.model.AncsNotificationEvent
 import com.pmwatch.iosbridge.model.AncsParsedNotification
@@ -52,10 +54,11 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Persistent Wear OS foreground service that:
- * 1. Advertises ANCS service solicitation over BLE so iOS discovers the watch natively in Bluetooth Settings.
+ * 1. Advertises ANCS service solicitation over BLE and automatically connects/reconnects to bonded iPhones.
  * 2. Hosts a minimal Device Information GATT server to capture connecting iOS peers.
- * 3. Connects as a GATT client to Apple's ANCS service, subscribes to Data Source & Notification Source,
- *    fetches notification attributes via Control Point, and renders native Wear OS notifications.
+ * 3. Subscribes to ANCS Data Source & Notification Source, filters pre-existing backlog when enabled,
+ *    persists read UIDs across restarts, supports `PerformNotificationAction` (mark as read/dismiss),
+ *    and stabilizes the BLE link with dynamic connection priority and short CPU wake locks.
  */
 @SuppressLint("MissingPermission")
 class AncsBridgeService : Service() {
@@ -66,6 +69,8 @@ class AncsBridgeService : Service() {
         logBridge(msg, err)
     }
 
+    private lateinit var processedUidStore: ProcessedUidStore
+
     private var bluetoothManager: BluetoothManager? = null
     private var bluetoothAdapter: BluetoothAdapter? = null
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -73,10 +78,13 @@ class AncsBridgeService : Service() {
     private var gattServer: BluetoothGattServer? = null
     private var bluetoothGatt: BluetoothGatt? = null
     private var activeDevice: BluetoothDevice? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
 
     private var isRunning = false
     private var isAdvertising = false
     private var isScanning = false
+    private var autoConnectScanMode = false
+    private var isConnectingGatt = false
     private var advertiseWithoutHidUuid = false
     private var advertiseWithoutScanResp = false
     private var originalAdapterName: String? = null
@@ -85,20 +93,29 @@ class AncsBridgeService : Service() {
     private var discoveryRetryCount = 0
     private var negotiatedMtu = DEFAULT_MTU
     private var reconnectAttempt = 0
+    private var preExistingFetchedThisSession = 0
 
-    // Bounded maps kept on mainHandler thread to enrich Data Source payloads with Notification Source flags
     private val pendingEvents = object : LinkedHashMap<Int, AncsNotificationEvent>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, AncsNotificationEvent>?): Boolean {
             return size > MAX_TRACKED_UIDS
         }
     }
-    private val processedPreExistingUids = LinkedHashSet<Int>()
+    private val activeDismissibleUids = LinkedHashMap<Int, Boolean>()
     private val appDisplayNameCache = LinkedHashMap<String, String>()
     private val pendingDebouncedUids = LinkedHashMap<Int, Runnable>()
     private val pendingAppNameNotifications = LinkedHashMap<String, MutableList<AncsParsedNotification>>()
     private val requestedAppIds = HashSet<String>()
     private val scanResultsMap = LinkedHashMap<String, ScannedIosDevice>()
+
     private val stopScanRunnable = Runnable { stopIosBleScan(timedOut = true) }
+    private val connectWatchdogRunnable = Runnable { handleConnectTimeout() }
+    private val relaxPriorityRunnable = Runnable {
+        if (isRunning && BridgeStateRepository.uiState.value.stage == ConnectionStage.SUBSCRIBED) {
+            runCatching {
+                bluetoothGatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+            }
+        }
+    }
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -154,6 +171,7 @@ class AncsBridgeService : Service() {
         override fun onScanFailed(errorCode: Int) {
             mainHandler.post {
                 isScanning = false
+                autoConnectScanMode = false
                 BridgeStateRepository.setScanning(false)
                 if (activeDevice == null && isRunning) {
                     BridgeStateRepository.updateStatus(stage = ConnectionStage.ADVERTISING)
@@ -213,18 +231,23 @@ class AncsBridgeService : Service() {
                     return@post
                 }
 
+                mainHandler.removeCallbacks(connectWatchdogRunnable)
+                isConnectingGatt = false
+
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     val device = gatt.device
                     activeDevice = device
                     ancsRetryCount = 0
                     discoveryRetryCount = 0
                     reconnectAttempt = 0
+                    preExistingFetchedThisSession = 0
                     negotiatedMtu = DEFAULT_MTU
                     clearPendingAncsRequests()
                     stopBleAdvertising()
                     stopIosBleScan(timedOut = false)
                     assembler.reset()
                     gattQueue.attachGatt(gatt)
+                    acquireShortCpuWakeLock(4000L)
 
                     val label = safeDeviceLabel(device)
                     logBridge("GATT conectado a $label (bond=${bondStateLabel(device.bondState)})")
@@ -262,6 +285,7 @@ class AncsBridgeService : Service() {
                         "GATT desconectado (${disconnectedAddress ?: "?"}) status=$status state=$newState",
                         isError = status != BluetoothGatt.GATT_SUCCESS,
                     )
+                    mainHandler.removeCallbacks(relaxPriorityRunnable)
                     closeClientGatt()
                     clearPendingAncsRequests()
                     pendingEvents.clear()
@@ -313,7 +337,7 @@ class AncsBridgeService : Service() {
                     return@post
                 }
 
-                subscribeToAncsCharacteristics(device)
+                subscribeToAncsCharacteristics(gatt, device)
             }
         }
 
@@ -338,7 +362,6 @@ class AncsBridgeService : Service() {
             gattQueue.onCharacteristicWrite(characteristic.uuid, status)
         }
 
-        // API 33+ (Android 13+) callback
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
@@ -350,7 +373,6 @@ class AncsBridgeService : Service() {
             mainHandler.post { handleCharacteristicNotification(uuid, copy) }
         }
 
-        // API 30-32 (Android 11-12) callback
         @Deprecated("Deprecated in API 33")
         @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
         override fun onCharacteristicChanged(
@@ -370,6 +392,7 @@ class AncsBridgeService : Service() {
             when (intent.action) {
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED -> handleBondStateBroadcast(intent)
                 BluetoothAdapter.ACTION_STATE_CHANGED -> handleAdapterStateBroadcast(intent)
+                BluetoothDevice.ACTION_ACL_CONNECTED -> handleAclConnectedBroadcast(intent)
             }
         }
     }
@@ -378,18 +401,37 @@ class AncsBridgeService : Service() {
         super.onCreate()
         bluetoothManager = getSystemService(BluetoothManager::class.java)
         bluetoothAdapter = bluetoothManager?.adapter
+        processedUidStore = ProcessedUidStore(this)
         WearNotificationHelper.ensureChannels(this)
         loadAppDisplayNameCache()
+        syncPreferencesToUiState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            logBridge("Parando serviço ponte ANCS...")
-            stopBridgeAndSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                logBridge("Parando serviço ponte ANCS...")
+                stopBridgeAndSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_DISMISS_NOTIFICATION -> {
+                val uid = intent.getIntExtra(EXTRA_NOTIFICATION_UID, Int.MIN_VALUE)
+                if (uid != Int.MIN_VALUE) {
+                    dismissSingleNotification(uid)
+                }
+                if (!isRunning) stopSelf()
+                return if (isRunning) START_STICKY else START_NOT_STICKY
+            }
+
+            ACTION_CLEAR_ALL_NOTIFICATIONS -> {
+                dismissAllNotifications()
+                if (!isRunning) stopSelf()
+                return if (isRunning) START_STICKY else START_NOT_STICKY
+            }
         }
 
-        promoteToForeground("Iniciando ponte BLE ANCS...")
+        promoteToForeground("Conectando ao iPhone...")
 
         if (!hasBlePermissions()) {
             logBridge("Permissões BLE ausentes; serviço encerrado", isError = true)
@@ -420,12 +462,12 @@ class AncsBridgeService : Service() {
             startGattServer()
             startBleAdvertising()
             if (intent?.action != ACTION_SCAN_IOS && intent?.action != ACTION_CONNECT_DEVICE) {
-                tryConnectSavedIosDevice()
+                tryAutoConnectIos()
             }
         }
 
         when (intent?.action) {
-            ACTION_SCAN_IOS -> startIosBleScan()
+            ACTION_SCAN_IOS -> startIosBleScan(autoConnectMatch = false)
             ACTION_CONNECT_DEVICE -> {
                 val targetAddress = intent.getStringExtra(EXTRA_DEVICE_ADDRESS)
                 if (!targetAddress.isNullOrBlank()) {
@@ -475,22 +517,25 @@ class AncsBridgeService : Service() {
 
     private fun cleanupAll() {
         isRunning = false
+        isConnectingGatt = false
         mainHandler.removeCallbacksAndMessages(null)
         unregisterBluetoothReceivers()
         stopIosBleScan(timedOut = false)
         stopBleAdvertising()
         closeClientGatt()
         closeGattServer()
+        releaseCpuWakeLock()
         originalAdapterName?.let { savedName ->
             runCatching { bluetoothAdapter?.setName(savedName) }
             originalAdapterName = null
         }
         clearPendingAncsRequests()
         pendingEvents.clear()
-        processedPreExistingUids.clear()
+        activeDismissibleUids.clear()
         scanResultsMap.clear()
         negotiatedMtu = DEFAULT_MTU
         reconnectAttempt = 0
+        preExistingFetchedThisSession = 0
         activeDevice = null
         BridgeStateRepository.updateDiscoveredDevices(emptyList())
         BridgeStateRepository.setScanning(false)
@@ -507,6 +552,7 @@ class AncsBridgeService : Service() {
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
         }
         ContextCompat.registerReceiver(this, bluetoothReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiversRegistered = true
@@ -586,7 +632,6 @@ class AncsBridgeService : Service() {
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .build()
 
-        // Keep primary advertisement <= 31 bytes: HID (0x1812) + ANCS Solicitation, Device Name in ScanResponse
         val primaryDataBuilder = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
             .setIncludeTxPowerLevel(false)
@@ -619,19 +664,18 @@ class AncsBridgeService : Service() {
         isAdvertising = false
     }
 
-    private fun startIosBleScan() {
+    private fun startIosBleScan(autoConnectMatch: Boolean) {
         if (!isRunning || isScanning) return
         val adapter = bluetoothAdapter ?: return
         if (!hasScanPermissions()) {
-            logBridge("Permissões de Scan/Localização ausentes para buscar iPhone", isError = true)
+            if (!autoConnectMatch) {
+                logBridge("Permissões de Scan/Localização ausentes para buscar iPhone", isError = true)
+            }
             return
         }
-        val leScanner = adapter.bluetoothLeScanner
-        if (leScanner == null) {
-            logBridge("BluetoothLeScanner indisponível", isError = true)
-            return
-        }
+        val leScanner = adapter.bluetoothLeScanner ?: return
         scanner = leScanner
+        autoConnectScanMode = autoConnectMatch
 
         scanResultsMap.clear()
         val savedAddress = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -650,27 +694,40 @@ class AncsBridgeService : Service() {
                 )
             }
         }
-        publishScanResults()
+        if (!autoConnectMatch) {
+            publishScanResults()
+        }
 
-        val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
+        val scanMode = if (autoConnectMatch) {
+            ScanSettings.SCAN_MODE_BALANCED
+        } else {
+            ScanSettings.SCAN_MODE_LOW_LATENCY
+        }
+        val settings = ScanSettings.Builder().setScanMode(scanMode).build()
 
         isScanning = true
-        BridgeStateRepository.setScanning(true)
-        if (activeDevice == null) {
-            BridgeStateRepository.updateStatus(stage = ConnectionStage.SCANNING)
+        if (!autoConnectMatch) {
+            BridgeStateRepository.setScanning(true)
+            if (activeDevice == null) {
+                BridgeStateRepository.updateStatus(stage = ConnectionStage.SCANNING)
+            }
+            logBridge("Buscando iPhones próximos via BLE (desbloqueie o iPhone)...")
+        } else {
+            logBridge("Varredura automática em segundo plano procurando iPhone pareado...")
         }
-        logBridge("Buscando iPhones próximos via BLE (desbloqueie o iPhone)...")
+
         leScanner.startScan(null, settings, bleScanCallback)
         mainHandler.removeCallbacks(stopScanRunnable)
-        mainHandler.postDelayed(stopScanRunnable, SCAN_DURATION_MS)
+        val duration = if (autoConnectMatch) AUTO_SCAN_DURATION_MS else SCAN_DURATION_MS
+        mainHandler.postDelayed(stopScanRunnable, duration)
     }
 
     private fun stopIosBleScan(timedOut: Boolean) {
         mainHandler.removeCallbacks(stopScanRunnable)
         if (!isScanning) return
+        val wasAutoScan = autoConnectScanMode
         isScanning = false
+        autoConnectScanMode = false
         runCatching { scanner?.stopScan(bleScanCallback) }
         BridgeStateRepository.setScanning(false)
 
@@ -678,7 +735,7 @@ class AncsBridgeService : Service() {
             BridgeStateRepository.updateStatus(stage = ConnectionStage.ADVERTISING)
         }
 
-        if (timedOut) {
+        if (timedOut && !wasAutoScan) {
             if (scanResultsMap.isEmpty()) {
                 logBridge(
                     "Nenhum iPhone detectado. Desbloqueie a tela do iPhone próximo ao relógio e verifique se o GPS do relógio está ativo.",
@@ -686,6 +743,12 @@ class AncsBridgeService : Service() {
                 )
             } else {
                 logBridge("Busca finalizada: ${scanResultsMap.size} dispositivo(s) encontrado(s)")
+            }
+        } else if (timedOut && wasAutoScan && isRunning && bluetoothGatt == null) {
+            // Fall back to passive autoConnect after silent scan timeout
+            findSavedOrBondedIosDevice()?.let { device ->
+                logBridge("Tentando reconexão passiva para ${safeDeviceLabel(device)}")
+                connectToIosDevice(device, autoConnect = true)
             }
         }
     }
@@ -695,6 +758,9 @@ class AncsBridgeService : Service() {
         if (!result.isConnectable) return
 
         val device = result.device ?: return
+        val savedAddress = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_LAST_IOS_ADDRESS, null)
+
         val appleBytes = result.scanRecord?.getManufacturerSpecificData(AncsConstants.APPLE_COMPANY_ID)
         val rawName = safeDeviceName(device)
             ?: result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
@@ -706,7 +772,18 @@ class AncsBridgeService : Service() {
             firstContinuityType == 0x12
         val matchesApplePacket = appleBytes != null && result.rssi >= MIN_APPLE_RSSI && !excludedAccessory
 
-        if (!matchesAppleName && !matchesApplePacket) return
+        if (!matchesAppleName && !matchesApplePacket && device.address != savedAddress) return
+
+        if (autoConnectScanMode) {
+            val isKnownTarget = device.address == savedAddress ||
+                (device.bondState == BluetoothDevice.BOND_BONDED && (matchesAppleName || firstContinuityType == 0x10))
+            if (isKnownTarget) {
+                logBridge("iPhone pareado detectado (${safeDeviceLabel(device)}); conectando automaticamente...")
+                stopIosBleScan(timedOut = false)
+                connectToIosDevice(device, autoConnect = false)
+            }
+            return
+        }
 
         val isLikelyIphone = rawName?.contains("iphone", ignoreCase = true) == true ||
             firstContinuityType == 0x10
@@ -738,14 +815,46 @@ class AncsBridgeService : Service() {
             name.contains("apple", ignoreCase = true)
     }
 
-    private fun tryConnectSavedIosDevice() {
+    private fun tryAutoConnectIos() {
+        if (!isRunning) return
         val savedAddress = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getString(KEY_LAST_IOS_ADDRESS, null) ?: return
-        val adapter = bluetoothAdapter ?: return
-        val device = runCatching { adapter.getRemoteDevice(savedAddress) }.getOrNull() ?: return
-        if (device.bondState == BluetoothDevice.BOND_BONDED) {
-            logBridge("Tentando reconexão automática com ${safeDeviceLabel(device)}")
-            connectToIosDevice(device, autoConnect = true)
+            .getString(KEY_LAST_IOS_ADDRESS, null)
+
+        // 1. If OS already holds an active GATT connection to our iPhone, attach immediately
+        val connectedGattDevices = runCatching {
+            bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT)
+        }.getOrNull().orEmpty()
+
+        val alreadyConnected = connectedGattDevices.firstOrNull { dev ->
+            dev.address == savedAddress ||
+                (dev.bondState == BluetoothDevice.BOND_BONDED &&
+                    safeDeviceName(dev)?.let { isAppleDeviceName(it) } == true)
+        }
+        if (alreadyConnected != null) {
+            logBridge("iPhone já conectado ao Bluetooth do sistema: ${safeDeviceLabel(alreadyConnected)}")
+            connectToIosDevice(alreadyConnected, autoConnect = false)
+            return
+        }
+
+        // 2. Otherwise try active direct connect to saved/bonded iPhone (guarded by 12s watchdog)
+        val target = findSavedOrBondedIosDevice() ?: return
+        logBridge("Conexão automática iniciada para ${safeDeviceLabel(target)}")
+        connectToIosDevice(target, autoConnect = false)
+    }
+
+    private fun findSavedOrBondedIosDevice(): BluetoothDevice? {
+        val adapter = bluetoothAdapter ?: return null
+        val savedAddress = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_LAST_IOS_ADDRESS, null)
+        if (!savedAddress.isNullOrBlank()) {
+            val savedDev = runCatching { adapter.getRemoteDevice(savedAddress) }.getOrNull()
+            if (savedDev != null && savedDev.bondState == BluetoothDevice.BOND_BONDED) {
+                return savedDev
+            }
+        }
+        return runCatching { adapter.bondedDevices }.getOrNull()?.firstOrNull { dev ->
+            dev.bondState == BluetoothDevice.BOND_BONDED &&
+                safeDeviceName(dev)?.let { isAppleDeviceName(it) } == true
         }
     }
 
@@ -762,12 +871,14 @@ class AncsBridgeService : Service() {
             1 -> RECONNECT_MEDIUM_DELAY_MS
             else -> RECONNECT_PASSIVE_DELAY_MS
         }
-        val useAutoConnect = attempt >= 2
 
         mainHandler.postDelayed({
-            if (isRunning && bluetoothGatt == null) {
-                logBridge("Reconexão (${attempt + 1}) para ${safeDeviceLabel(device)} (auto=$useAutoConnect)")
-                connectToIosDevice(device, autoConnect = useAutoConnect)
+            if (!isRunning || bluetoothGatt != null) return@postDelayed
+            if (attempt < 2) {
+                logBridge("Reconexão ativa (${attempt + 1}) para ${safeDeviceLabel(device)}")
+                connectToIosDevice(device, autoConnect = false)
+            } else {
+                startIosBleScan(autoConnectMatch = true)
             }
         }, delayMs)
     }
@@ -775,15 +886,25 @@ class AncsBridgeService : Service() {
     private fun connectToIosDevice(device: BluetoothDevice, autoConnect: Boolean) {
         if (!isRunning) return
         stopIosBleScan(timedOut = false)
+
         val currentGatt = bluetoothGatt
         if (currentGatt != null) {
-            if (currentGatt.device?.address == device.address) {
-                return
+            val sameDevice = currentGatt.device?.address == device.address
+            val stage = BridgeStateRepository.uiState.value.stage
+            if (sameDevice) {
+                if (stage == ConnectionStage.SUBSCRIBED || stage == ConnectionStage.BONDING) {
+                    return
+                }
+                if (autoConnect && isConnectingGatt) {
+                    return
+                }
             }
             closeClientGatt()
         }
 
+        mainHandler.removeCallbacks(connectWatchdogRunnable)
         activeDevice = device
+        isConnectingGatt = true
         BridgeStateRepository.updateStatus(
             serviceRunning = true,
             stage = ConnectionStage.CONNECTING,
@@ -792,6 +913,33 @@ class AncsBridgeService : Service() {
         )
         logBridge("Abrindo GATT Client para ${safeDeviceLabel(device)} (auto=$autoConnect)")
         bluetoothGatt = device.connectGatt(this, autoConnect, gattClientCallback, BluetoothDevice.TRANSPORT_LE)
+
+        if (!autoConnect) {
+            mainHandler.postDelayed(connectWatchdogRunnable, CONNECT_TIMEOUT_MS)
+        }
+    }
+
+    private fun handleConnectTimeout() {
+        if (!isRunning || !isConnectingGatt) return
+        val stage = BridgeStateRepository.uiState.value.stage
+        if (stage == ConnectionStage.SUBSCRIBED || stage == ConnectionStage.BONDING) return
+
+        val addr = bluetoothGatt?.device?.address ?: activeDevice?.address
+        logBridge("Conexão direta demorou (>12s); renovando busca automática")
+        closeClientGatt()
+        activeDevice = null
+        BridgeStateRepository.updateStatus(
+            serviceRunning = true,
+            stage = ConnectionStage.ADVERTISING,
+            connectedDeviceName = null,
+            connectedDeviceAddress = null,
+        )
+        startBleAdvertising()
+        if (hasScanPermissions()) {
+            startIosBleScan(autoConnectMatch = true)
+        } else {
+            scheduleReconnectToLastIos(addr)
+        }
     }
 
     private fun negotiateMtuAndDiscover(gatt: BluetoothGatt) {
@@ -820,6 +968,8 @@ class AncsBridgeService : Service() {
     }
 
     private fun closeClientGatt() {
+        mainHandler.removeCallbacks(connectWatchdogRunnable)
+        isConnectingGatt = false
         gattQueue.attachGatt(null)
         assembler.reset()
         val gatt = bluetoothGatt ?: return
@@ -853,7 +1003,10 @@ class AncsBridgeService : Service() {
         }
     }
 
-    private fun subscribeToAncsCharacteristics(device: BluetoothDevice) {
+    private fun subscribeToAncsCharacteristics(gatt: BluetoothGatt, device: BluetoothDevice) {
+        runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+        acquireShortCpuWakeLock(4000L)
+
         // Apple ANCS spec recommends subscribing to Data Source BEFORE Notification Source
         gattQueue.enqueue(
             GattOperationQueue.Operation.EnableNotification(
@@ -883,7 +1036,9 @@ class AncsBridgeService : Service() {
                         connectedDeviceName = safeDeviceName(device),
                         connectedDeviceAddress = device.address,
                     )
-                    updateForegroundStatus("ANCS ativo • $label")
+                    updateForegroundStatus("Conectado • $label")
+                    mainHandler.removeCallbacks(relaxPriorityRunnable)
+                    mainHandler.postDelayed(relaxPriorityRunnable, RELAX_PRIORITY_DELAY_MS)
                 } else {
                     handleSubscriptionFailure(device, "Notification Source", status)
                 }
@@ -904,8 +1059,9 @@ class AncsBridgeService : Service() {
             ancsRetryCount++
             logBridge("Reagendando inscrição ANCS ($ancsRetryCount/$MAX_SUBSCRIPTION_RETRIES)...")
             mainHandler.postDelayed({
-                if (isRunning && bluetoothGatt?.device?.address == device.address) {
-                    subscribeToAncsCharacteristics(device)
+                val gatt = bluetoothGatt
+                if (isRunning && gatt != null && gatt.device?.address == device.address) {
+                    subscribeToAncsCharacteristics(gatt, device)
                 }
             }, RETRY_DELAY_MS)
         } else {
@@ -919,6 +1075,7 @@ class AncsBridgeService : Service() {
 
     private fun handleCharacteristicNotification(uuid: java.util.UUID, bytes: ByteArray) {
         if (!isRunning) return
+        acquireShortCpuWakeLock(TRANSACTION_WAKELOCK_MS)
         when (uuid) {
             AncsConstants.NOTIFICATION_SOURCE_UUID -> handleNotificationSourcePacket(bytes)
             AncsConstants.DATA_SOURCE_UUID -> handleDataSourceChunk(bytes)
@@ -935,28 +1092,39 @@ class AncsBridgeService : Service() {
         if (event.eventId == AncsEventId.REMOVED) {
             pendingDebouncedUids.remove(event.notificationUid)?.let { mainHandler.removeCallbacks(it) }
             pendingEvents.remove(event.notificationUid)
-            processedPreExistingUids.remove(event.notificationUid)
+            activeDismissibleUids.remove(event.notificationUid)
+            processedUidStore.markProcessed(event.notificationUid)
+            BridgeStateRepository.removeRecentNotification(event.notificationUid)
             WearNotificationHelper.cancelIosNotification(this, event.notificationUid)
             return
         }
 
-        if (event.isPreExisting && event.eventId == AncsEventId.ADDED) {
-            if (processedPreExistingUids.contains(event.notificationUid)) {
+        if (event.isPreExisting) {
+            if (shouldSkipPreExisting()) {
+                processedUidStore.markProcessed(event.notificationUid)
                 return
             }
-            if (processedPreExistingUids.size >= MAX_TRACKED_UIDS) {
-                processedPreExistingUids.firstOrNull()?.let { processedPreExistingUids.remove(it) }
+            if (processedUidStore.contains(event.notificationUid) ||
+                preExistingFetchedThisSession >= MAX_PRE_EXISTING_BURST
+            ) {
+                return
             }
-            processedPreExistingUids.add(event.notificationUid)
+            preExistingFetchedThisSession++
+            processedUidStore.markProcessed(event.notificationUid)
+        } else {
+            if (event.eventId == AncsEventId.ADDED && processedUidStore.contains(event.notificationUid)) {
+                return
+            }
+            processedUidStore.markProcessed(event.notificationUid)
         }
 
-        // Coalesce rapid ADDED -> MODIFIED pairs (e.g. YouTube thumbnail updates) before Control Point fetch
         pendingEvents[event.notificationUid] = event
         pendingDebouncedUids.remove(event.notificationUid)?.let { mainHandler.removeCallbacks(it) }
 
         val fetchRunnable = Runnable {
             pendingDebouncedUids.remove(event.notificationUid)
             if (!isRunning || bluetoothGatt == null) return@Runnable
+            acquireShortCpuWakeLock(TRANSACTION_WAKELOCK_MS)
             val command = AncsProtocol.buildGetNotificationAttributesCommand(event.notificationUid)
             gattQueue.enqueue(
                 GattOperationQueue.Operation.ControlPointTransaction(
@@ -991,6 +1159,7 @@ class AncsBridgeService : Service() {
             categoryId = event?.categoryId ?: parsed.categoryId,
             isSilent = event?.isSilent ?: false,
             isPreExisting = event?.isPreExisting ?: false,
+            hasNegativeAction = event?.hasNegativeAction ?: false,
         )
 
         val appId = enriched.appIdentifier.trim()
@@ -1046,14 +1215,78 @@ class AncsBridgeService : Service() {
         val brand = AppBrandCatalog.resolve(item.appIdentifier, dynamicName)
         val finalNotification = item.copy(appDisplayName = brand.displayName)
         val summary = finalNotification.message.ifBlank { finalNotification.subtitle }.ifBlank { "(sem corpo)" }
+
+        if (activeDismissibleUids.size >= 128) {
+            activeDismissibleUids.keys.firstOrNull()?.let { activeDismissibleUids.remove(it) }
+        }
+        activeDismissibleUids[finalNotification.notificationUid] = finalNotification.hasNegativeAction
+
         BridgeStateRepository.recordReceivedNotification(
             uid = finalNotification.notificationUid,
             brand = brand,
             title = finalNotification.title,
             message = summary,
+            supportsDismiss = finalNotification.hasNegativeAction,
         )
         logBridge("[${brand.displayName}] ${finalNotification.title}: $summary")
         WearNotificationHelper.postIosNotification(this, finalNotification)
+    }
+
+    private fun dismissSingleNotification(uid: Int) {
+        processedUidStore.markProcessed(uid)
+        BridgeStateRepository.removeRecentNotification(uid)
+        WearNotificationHelper.cancelIosNotification(this, uid)
+        val supportsNegative = activeDismissibleUids.remove(uid) ?: true
+
+        if (isRunning &&
+            bluetoothGatt != null &&
+            BridgeStateRepository.uiState.value.stage == ConnectionStage.SUBSCRIBED &&
+            supportsNegative
+        ) {
+            enqueuePerformNegativeAction(uid)
+            logBridge("Notificação $uid marcada como lida no iPhone")
+        }
+    }
+
+    private fun dismissAllNotifications() {
+        val recentSnapshot = BridgeStateRepository.uiState.value.recentNotifications
+        val allMap = LinkedHashMap<Int, Boolean>()
+        activeDismissibleUids.forEach { (uid, canNegative) -> allMap[uid] = canNegative }
+        recentSnapshot.forEach { item ->
+            allMap.putIfAbsent(item.uid, item.supportsDismiss)
+        }
+
+        if (allMap.isEmpty()) return
+
+        processedUidStore.markAllProcessed(allMap.keys)
+        allMap.keys.forEach { uid -> WearNotificationHelper.cancelIosNotification(this, uid) }
+        BridgeStateRepository.clearRecentNotifications()
+        activeDismissibleUids.clear()
+
+        if (isRunning &&
+            bluetoothGatt != null &&
+            BridgeStateRepository.uiState.value.stage == ConnectionStage.SUBSCRIBED
+        ) {
+            allMap.entries
+                .filter { it.value }
+                .take(MAX_BATCH_DISMISS)
+                .forEach { (uid, _) -> enqueuePerformNegativeAction(uid) }
+        }
+        logBridge("${allMap.size} notificação(ões) marcada(s) como lida(s)")
+    }
+
+    private fun enqueuePerformNegativeAction(uid: Int) {
+        val payload = AncsProtocol.buildPerformNotificationActionCommand(
+            notificationUid = uid,
+            actionId = AncsConstants.ACTION_ID_NEGATIVE,
+        )
+        gattQueue.enqueue(
+            GattOperationQueue.Operation.WriteCharacteristic(
+                serviceUuid = AncsConstants.ANCS_SERVICE_UUID,
+                characteristicUuid = AncsConstants.CONTROL_POINT_UUID,
+                payload = payload,
+            ),
+        )
     }
 
     private fun clearPendingAncsRequests() {
@@ -1070,6 +1303,38 @@ class AncsBridgeService : Service() {
                 appDisplayNameCache[key] = value
             }
         }
+    }
+
+    private fun shouldSkipPreExisting(): Boolean {
+        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_SKIP_PRE_EXISTING, true)
+    }
+
+    private fun syncPreferencesToUiState() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        BridgeStateRepository.setWakeScreenOnAlert(prefs.getBoolean(KEY_WAKE_SCREEN, true))
+        BridgeStateRepository.setSkipPreExistingOnConnect(prefs.getBoolean(KEY_SKIP_PRE_EXISTING, true))
+        BridgeStateRepository.setAutoStartOnBoot(prefs.getBoolean(KEY_AUTO_START_ON_BOOT, true))
+    }
+
+    private fun handleAclConnectedBroadcast(intent: Intent) {
+        val device = extractBluetoothDevice(intent) ?: return
+        val savedAddress = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_LAST_IOS_ADDRESS, null)
+        val isKnownIos = device.address == savedAddress ||
+            (device.bondState == BluetoothDevice.BOND_BONDED &&
+                safeDeviceName(device)?.let { isAppleDeviceName(it) } == true)
+        if (!isKnownIos) return
+
+        val stage = BridgeStateRepository.uiState.value.stage
+        if (stage == ConnectionStage.SUBSCRIBED || stage == ConnectionStage.BONDING) return
+
+        logBridge("Bluetooth ACL detectou ${safeDeviceLabel(device)}; conectando ANCS...")
+        mainHandler.postDelayed({
+            if (isRunning && BridgeStateRepository.uiState.value.stage != ConnectionStage.SUBSCRIBED) {
+                connectToIosDevice(device, autoConnect = false)
+            }
+        }, ACL_CONNECT_SETTLE_MS)
     }
 
     private fun handleBondStateBroadcast(intent: Intent) {
@@ -1141,8 +1406,27 @@ class AncsBridgeService : Service() {
                 if (isRunning) {
                     startGattServer()
                     startBleAdvertising()
-                    tryConnectSavedIosDevice()
+                    tryAutoConnectIos()
                 }
+            }
+        }
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireShortCpuWakeLock(durationMs: Long) {
+        runCatching {
+            val lock = cpuWakeLock ?: getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iosbridge:ble_tx")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { cpuWakeLock = it }
+            lock?.acquire(durationMs)
+        }
+    }
+
+    private fun releaseCpuWakeLock() {
+        runCatching {
+            if (cpuWakeLock?.isHeld == true) {
+                cpuWakeLock?.release()
             }
         }
     }
@@ -1223,7 +1507,10 @@ class AncsBridgeService : Service() {
         const val ACTION_STOP = "com.pmwatch.iosbridge.action.STOP"
         const val ACTION_SCAN_IOS = "com.pmwatch.iosbridge.action.SCAN_IOS"
         const val ACTION_CONNECT_DEVICE = "com.pmwatch.iosbridge.action.CONNECT_DEVICE"
+        const val ACTION_DISMISS_NOTIFICATION = "com.pmwatch.iosbridge.action.DISMISS_NOTIFICATION"
+        const val ACTION_CLEAR_ALL_NOTIFICATIONS = "com.pmwatch.iosbridge.action.CLEAR_ALL_NOTIFICATIONS"
         const val EXTRA_DEVICE_ADDRESS = "extra_device_address"
+        const val EXTRA_NOTIFICATION_UID = "extra_notification_uid"
 
         private const val TAG = "AncsBridgeService"
         private const val SERVICE_NOTIFICATION_ID = 1001
@@ -1232,19 +1519,29 @@ class AncsBridgeService : Service() {
         private const val DEBOUNCE_UID_MS = 120L
         private const val PRE_BOND_DELAY_MS = 350L
         private const val BOND_SETTLE_DELAY_MS = 800L
+        private const val ACL_CONNECT_SETTLE_MS = 400L
+        private const val CONNECT_TIMEOUT_MS = 12000L
+        private const val RELAX_PRIORITY_DELAY_MS = 1500L
+        private const val TRANSACTION_WAKELOCK_MS = 2500L
         private const val RETRY_DELAY_MS = 1500L
         private const val RECONNECT_FAST_DELAY_MS = 1500L
         private const val RECONNECT_MEDIUM_DELAY_MS = 5000L
         private const val RECONNECT_PASSIVE_DELAY_MS = 10000L
         private const val SCAN_DURATION_MS = 10000L
+        private const val AUTO_SCAN_DURATION_MS = 6000L
         private const val MIN_APPLE_RSSI = -82
         private const val MAX_ADVERTISE_NAME_BYTES = 24
         private const val SHORT_ADVERTISE_NAME = "Watch6 Bridge"
         private const val MAX_SUBSCRIPTION_RETRIES = 3
         private const val MAX_DISCOVERY_RETRIES = 2
         private const val MAX_TRACKED_UIDS = 256
+        private const val MAX_PRE_EXISTING_BURST = 5
+        private const val MAX_BATCH_DISMISS = 15
         private const val PREFS_NAME = "ancs_bridge_prefs"
         private const val APP_NAMES_PREFS = "ancs_app_names"
         private const val KEY_LAST_IOS_ADDRESS = "last_ios_address"
+        private const val KEY_WAKE_SCREEN = "wake_screen_on_alert"
+        private const val KEY_SKIP_PRE_EXISTING = "skip_pre_existing_on_connect"
+        private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
     }
 }

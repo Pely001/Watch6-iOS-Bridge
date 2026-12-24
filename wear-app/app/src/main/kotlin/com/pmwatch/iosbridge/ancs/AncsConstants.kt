@@ -24,6 +24,10 @@ object AncsConstants {
 
     const val CMD_GET_NOTIFICATION_ATTRIBUTES: Int = 0x00
     const val CMD_GET_APP_ATTRIBUTES: Int = 0x01
+    const val CMD_PERFORM_NOTIFICATION_ACTION: Int = 0x02
+
+    const val ACTION_ID_POSITIVE: Int = 0x00
+    const val ACTION_ID_NEGATIVE: Int = 0x01
 
     const val ATTR_APP_IDENTIFIER: Int = 0x00
     const val ATTR_TITLE: Int = 0x01

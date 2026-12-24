@@ -33,6 +33,44 @@ class AncsProtocolTest {
         assertTrue(event.isSilent)
         assertFalse(event.isImportant)
         assertTrue(event.isPreExisting)
+        assertFalse(event.hasPositiveAction)
+        assertFalse(event.hasNegativeAction)
+    }
+
+    @Test
+    fun parseNotificationSource_actionFlagsBitmask() {
+        val packet = byteArrayOf(
+            0x00,
+            0x18, // Positive (0x08) | Negative (0x10)
+            0x04,
+            0x01,
+            0x10, 0x00, 0x00, 0x00,
+        )
+        val event = AncsProtocol.parseNotificationSource(packet)
+        assertNotNull(event)
+        assertTrue(event!!.hasPositiveAction)
+        assertTrue(event.hasNegativeAction)
+    }
+
+    @Test
+    fun buildPerformNotificationActionCommand_encodesSixBytesLittleEndian() {
+        val dismiss = AncsProtocol.buildPerformNotificationActionCommand(
+            notificationUid = 1234, // 0x000004D2
+            actionId = AncsConstants.ACTION_ID_NEGATIVE,
+        )
+        assertArrayEquals(
+            byteArrayOf(0x02, 0xD2.toByte(), 0x04, 0x00, 0x00, 0x01),
+            dismiss,
+        )
+
+        val accept = AncsProtocol.buildPerformNotificationActionCommand(
+            notificationUid = 1234,
+            actionId = AncsConstants.ACTION_ID_POSITIVE,
+        )
+        assertArrayEquals(
+            byteArrayOf(0x02, 0xD2.toByte(), 0x04, 0x00, 0x00, 0x00),
+            accept,
+        )
     }
 
     @Test

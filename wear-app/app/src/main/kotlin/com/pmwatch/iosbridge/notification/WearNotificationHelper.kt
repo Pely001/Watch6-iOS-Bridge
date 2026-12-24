@@ -194,6 +194,23 @@ object WearNotificationHelper {
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
         }
 
+        if (item.notificationUid != TEST_NOTIFICATION_ID) {
+            val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_DISMISS_NOTIFICATION
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_UID, item.notificationUid)
+            }
+            val dismissPendingIntent = PendingIntent.getBroadcast(
+                context,
+                item.notificationUid xor 0x5A5A5A5A,
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.setDeleteIntent(dismissPendingIntent)
+            if (item.hasNegativeAction) {
+                builder.addAction(0, "Marcar lida", dismissPendingIntent)
+            }
+        }
+
         NotificationManagerCompat.from(context).notify(ANCS_TAG, item.notificationUid, builder.build())
 
         if (!isQuiet && shouldWakeScreen(context)) {

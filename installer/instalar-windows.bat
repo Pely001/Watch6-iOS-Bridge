@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
-set "APK_URL=https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest/download/Watch6-iOS-Bridge-v1.0.0.apk"
+set "APK_URL=https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest/download/Watch6-iOS-Bridge-v1.1.0.apk"
 set "PT_URL=https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
 set "APK_FILE="
 set "ADB_BIN="
@@ -18,15 +18,15 @@ if "%APK_FILE%"=="" (
     for %%F in ("%~dp0*.apk") do set "APK_FILE=%%~fF"
 )
 if "%APK_FILE%"=="" (
-    if exist "%~dp0..\dist\Watch6-iOS-Bridge-v1.0.0.apk" (
-        set "APK_FILE=%~dp0..\dist\Watch6-iOS-Bridge-v1.0.0.apk"
+    if exist "%~dp0..\dist\Watch6-iOS-Bridge-v1.1.0.apk" (
+        set "APK_FILE=%~dp0..\dist\Watch6-iOS-Bridge-v1.1.0.apk"
     )
 )
 
 if not "%APK_FILE%"=="" goto :check_adb
 
-echo [1/4] Baixando Watch6-iOS-Bridge-v1.0.0.apk do GitHub...
-set "APK_FILE=%~dp0Watch6-iOS-Bridge-v1.0.0.apk"
+echo [1/4] Baixando Watch6-iOS-Bridge-v1.1.0.apk do GitHub...
+set "APK_FILE=%~dp0Watch6-iOS-Bridge-v1.1.0.apk"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%APK_URL%' -OutFile '%APK_FILE%'"
 if errorlevel 1 (
     echo ERRO: Nao foi possivel baixar o APK automaticamente.

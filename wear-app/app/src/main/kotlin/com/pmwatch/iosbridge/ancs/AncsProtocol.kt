@@ -82,6 +82,21 @@ object AncsProtocol {
     }
 
     /**
+     * Builds a 6-byte `PerformNotificationAction` (0x02) Control Point payload to dismiss (`0x01`)
+     * or trigger the primary action (`0x00`) on an iOS notification.
+     */
+    fun buildPerformNotificationActionCommand(
+        notificationUid: Int,
+        actionId: Int = AncsConstants.ACTION_ID_NEGATIVE,
+    ): ByteArray {
+        val out = ByteArrayOutputStream(6)
+        out.write(AncsConstants.CMD_PERFORM_NOTIFICATION_ACTION)
+        writeInt32Le(out, notificationUid)
+        out.write(actionId and 0xFF)
+        return out.toByteArray()
+    }
+
+    /**
      * Strips trailing Unicode replacement chars (U+FFFD) caused by mid-codepoint UTF-8 truncation.
      */
     fun sanitizeUtf8(raw: String): String = raw.trimEnd('\uFFFD').trim()

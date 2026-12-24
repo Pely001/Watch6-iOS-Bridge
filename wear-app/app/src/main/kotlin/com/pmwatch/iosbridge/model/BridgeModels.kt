@@ -4,13 +4,13 @@ package com.pmwatch.iosbridge.model
  * Current lifecycle stage of the BLE/ANCS bridge service.
  */
 enum class ConnectionStage(val label: String) {
-    STOPPED("Parado"),
+    STOPPED("Desconectado"),
     ADVERTISING("Aguardando iPhone"),
     SCANNING("Buscando iPhone..."),
-    CONNECTING("Conectando GATT"),
-    BONDING("Pareando BLE"),
-    SUBSCRIBED("Conectado • ANCS Ativo"),
-    ERROR("Erro BLE"),
+    CONNECTING("Conectando..."),
+    BONDING("Pareando..."),
+    SUBSCRIBED("Conectado"),
+    ERROR("Sem conexão"),
 }
 
 /**
@@ -35,6 +35,7 @@ data class RecentNotificationUi(
     val title: String,
     val message: String,
     val timestamp: String,
+    val supportsDismiss: Boolean = false,
 )
 
 /**
@@ -57,6 +58,9 @@ data class BridgeUiState(
     val connectedDeviceAddress: String? = null,
     val notificationsReceived: Int = 0,
     val wakeScreenOnAlert: Boolean = true,
+    val skipPreExistingOnConnect: Boolean = true,
+    val autoStartOnBoot: Boolean = true,
+    val batteryOptimizationIgnored: Boolean = false,
     val isScanning: Boolean = false,
     val discoveredDevices: List<ScannedIosDevice> = emptyList(),
     val recentNotifications: List<RecentNotificationUi> = emptyList(),
@@ -89,6 +93,8 @@ data class AncsNotificationEvent(
     val isSilent: Boolean get() = (eventFlags and 0x01) != 0
     val isImportant: Boolean get() = (eventFlags and 0x02) != 0
     val isPreExisting: Boolean get() = (eventFlags and 0x04) != 0
+    val hasPositiveAction: Boolean get() = (eventFlags and 0x08) != 0
+    val hasNegativeAction: Boolean get() = (eventFlags and 0x10) != 0
 }
 
 /**
@@ -104,4 +110,5 @@ data class AncsParsedNotification(
     val categoryId: Int = 0,
     val isSilent: Boolean = false,
     val isPreExisting: Boolean = false,
+    val hasNegativeAction: Boolean = false,
 )

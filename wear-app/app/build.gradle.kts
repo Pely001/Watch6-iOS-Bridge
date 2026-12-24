@@ -24,8 +24,8 @@ android {
         applicationId = "com.pmwatch.iosbridge"
         minSdk = 30
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.1.0"
     }
 
     if (hasReleaseKeystore) {

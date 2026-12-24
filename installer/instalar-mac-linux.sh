@@ -2,7 +2,7 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APK_URL="https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest/download/Watch6-iOS-Bridge-v1.0.0.apk"
+APK_URL="https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest/download/Watch6-iOS-Bridge-v1.1.0.apk"
 
 echo "=================================================="
 echo "  Watch6 iOS Bridge - Instalador (Mac / Linux)"
@@ -10,7 +10,7 @@ echo "=================================================="
 echo
 
 APK_FILE=""
-for candidate in "$SCRIPT_DIR"/Watch6-iOS-Bridge*.apk "$SCRIPT_DIR"/*.apk "$SCRIPT_DIR/../dist/Watch6-iOS-Bridge-v1.0.0.apk"; do
+for candidate in "$SCRIPT_DIR"/Watch6-iOS-Bridge*.apk "$SCRIPT_DIR"/*.apk "$SCRIPT_DIR/../dist/Watch6-iOS-Bridge-v1.1.0.apk"; do
     if [ -f "$candidate" ]; then
         APK_FILE="$candidate"
         break
@@ -18,8 +18,8 @@ for candidate in "$SCRIPT_DIR"/Watch6-iOS-Bridge*.apk "$SCRIPT_DIR"/*.apk "$SCRI
 done
 
 if [ -z "$APK_FILE" ]; then
-    echo "[1/4] Baixando Watch6-iOS-Bridge-v1.0.0.apk do GitHub..."
-    APK_FILE="$SCRIPT_DIR/Watch6-iOS-Bridge-v1.0.0.apk"
+    echo "[1/4] Baixando Watch6-iOS-Bridge-v1.1.0.apk do GitHub..."
+    APK_FILE="$SCRIPT_DIR/Watch6-iOS-Bridge-v1.1.0.apk"
     if ! curl -fL "$APK_URL" -o "$APK_FILE"; then
         rm -f "$APK_FILE"
         echo "ERRO: Não foi possível baixar o APK automaticamente."

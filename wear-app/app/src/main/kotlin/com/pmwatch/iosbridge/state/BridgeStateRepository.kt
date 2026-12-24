@@ -82,6 +82,7 @@ object BridgeStateRepository {
         brand: AppBrandInfo,
         title: String,
         message: String,
+        supportsDismiss: Boolean = false,
     ) {
         val timestamp = shortTimeFormat.get()?.format(Date()) ?: "--:--"
         val item = RecentNotificationUi(
@@ -92,6 +93,7 @@ object BridgeStateRepository {
             title = title.ifBlank { brand.displayName },
             message = message,
             timestamp = timestamp,
+            supportsDismiss = supportsDismiss,
         )
         _uiState.update { current ->
             val filtered = current.recentNotifications.filterNot { it.uid == uid }
@@ -103,11 +105,56 @@ object BridgeStateRepository {
     }
 
     /**
+     * Removes a single notification from the in-app recent feed when dismissed/marked as read.
+     */
+    fun removeRecentNotification(uid: Int) {
+        _uiState.update { current ->
+            current.copy(recentNotifications = current.recentNotifications.filterNot { it.uid == uid })
+        }
+    }
+
+    /**
+     * Clears all items from the in-app recent notification feed.
+     */
+    fun clearRecentNotifications() {
+        _uiState.update { current ->
+            current.copy(recentNotifications = emptyList())
+        }
+    }
+
+    /**
      * Updates whether incoming alerts should wake the watch screen.
      */
     fun setWakeScreenOnAlert(enabled: Boolean) {
         _uiState.update { current ->
             current.copy(wakeScreenOnAlert = enabled)
+        }
+    }
+
+    /**
+     * Updates whether pre-existing iPhone notifications are skipped on initial BLE connection.
+     */
+    fun setSkipPreExistingOnConnect(enabled: Boolean) {
+        _uiState.update { current ->
+            current.copy(skipPreExistingOnConnect = enabled)
+        }
+    }
+
+    /**
+     * Updates whether the bridge service automatically starts when the watch boots.
+     */
+    fun setAutoStartOnBoot(enabled: Boolean) {
+        _uiState.update { current ->
+            current.copy(autoStartOnBoot = enabled)
+        }
+    }
+
+    /**
+     * Updates whether the app is currently exempt from battery optimization.
+     */
+    fun setBatteryOptimizationIgnored(ignored: Boolean) {
+        _uiState.update { current ->
+            current.copy(batteryOptimizationIgnored = ignored)
         }
     }
 

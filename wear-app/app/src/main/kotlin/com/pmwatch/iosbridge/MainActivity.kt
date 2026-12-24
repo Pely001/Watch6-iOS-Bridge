@@ -7,8 +7,10 @@ import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,7 +27,7 @@ import com.pmwatch.iosbridge.ui.theme.BridgeTheme
 
 /**
  * Wear OS entry point handling runtime BLE/Location/Notification permissions, Bluetooth enablement,
- * watch-side iPhone scanning, and service lifecycle controls.
+ * battery optimization exemption, watch-side iPhone scanning, and service lifecycle controls.
  */
 class MainActivity : ComponentActivity() {
 
@@ -37,14 +39,15 @@ class MainActivity : ComponentActivity() {
 
     private var pendingAction: PendingAction? = null
 
-    @SuppressLint("MissingPermission")
+    @SuppressLint("MissingPermission", "BatteryLife")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WearNotificationHelper.ensureChannels(this)
         val prefs = getSharedPreferences("ancs_bridge_prefs", MODE_PRIVATE)
-        BridgeStateRepository.setWakeScreenOnAlert(
-            prefs.getBoolean("wake_screen_on_alert", true),
-        )
+        BridgeStateRepository.setWakeScreenOnAlert(prefs.getBoolean("wake_screen_on_alert", true))
+        BridgeStateRepository.setSkipPreExistingOnConnect(prefs.getBoolean("skip_pre_existing_on_connect", true))
+        BridgeStateRepository.setAutoStartOnBoot(prefs.getBoolean("auto_start_on_boot", true))
+        refreshBatteryOptimizationState()
 
         setContent {
             val uiState by BridgeStateRepository.uiState.collectAsStateWithLifecycle()
@@ -148,10 +151,65 @@ class MainActivity : ComponentActivity() {
                             "Acender tela ao receber alerta: ${if (next) "ATIVADO" else "DESATIVADO"}",
                         )
                     },
+                    onToggleSkipPreExisting = {
+                        val next = !uiState.skipPreExistingOnConnect
+                        prefs.edit().putBoolean("skip_pre_existing_on_connect", next).apply()
+                        BridgeStateRepository.setSkipPreExistingOnConnect(next)
+                        BridgeStateRepository.log(
+                            if (next) "Somente novas ao conectar: ATIVADO" else "Sincronizar até 5 pendentes ao conectar",
+                        )
+                    },
+                    onToggleAutoStart = {
+                        val next = !uiState.autoStartOnBoot
+                        prefs.edit().putBoolean("auto_start_on_boot", next).apply()
+                        BridgeStateRepository.setAutoStartOnBoot(next)
+                        BridgeStateRepository.log(
+                            "Iniciar automaticamente no boot: ${if (next) "ATIVADO" else "DESATIVADO"}",
+                        )
+                    },
+                    onRequestBatteryOptimization = {
+                        requestBatteryOptimizationExemption()
+                    },
+                    onMarkAllRead = {
+                        clearAllNotifications()
+                    },
                     onClearLogs = {
                         BridgeStateRepository.clearLogs()
                     },
                 )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshBatteryOptimizationState()
+    }
+
+    private fun refreshBatteryOptimizationState() {
+        val pm = getSystemService(PowerManager::class.java)
+        val ignored = pm?.isIgnoringBatteryOptimizations(packageName) ?: false
+        BridgeStateRepository.setBatteryOptimizationIgnored(ignored)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryOptimizationExemption() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm?.isIgnoringBatteryOptimizations(packageName) == true) {
+            BridgeStateRepository.setBatteryOptimizationIgnored(true)
+            BridgeStateRepository.log("App já está sem restrições de bateria")
+            return
+        }
+
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        val started = runCatching { startActivity(directIntent) }.isSuccess
+        if (!started) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }.onFailure {
+                BridgeStateRepository.log("Abra Configurações > Bateria no relógio para liberar 2º plano", isError = true)
             }
         }
     }
@@ -246,6 +304,13 @@ class MainActivity : ComponentActivity() {
             putExtra(AncsBridgeService.EXTRA_DEVICE_ADDRESS, address)
         }
         ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun clearAllNotifications() {
+        val intent = Intent(this, AncsBridgeService::class.java).apply {
+            action = AncsBridgeService.ACTION_CLEAR_ALL_NOTIFICATIONS
+        }
+        startService(intent)
     }
 
     private fun stopAncsService() {

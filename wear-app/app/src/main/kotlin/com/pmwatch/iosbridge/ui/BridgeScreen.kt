@@ -71,8 +71,8 @@ import com.pmwatch.iosbridge.model.ScannedIosDevice
 import kotlinx.coroutines.launch
 
 /**
- * Primary Wear OS Compose UI featuring a hero status card, quick controls, recent iPhone
- * notifications with per-app badges, and a swipe-to-dismiss diagnostics sub-screen.
+ * Primary Wear OS Compose UI featuring a hero status card, automatic/manual connection controls,
+ * notification filtering/mark-all-read actions, and a swipe-to-dismiss diagnostics sub-screen.
  */
 @Composable
 fun BridgeScreen(
@@ -83,6 +83,10 @@ fun BridgeScreen(
     onMakeDiscoverable: () -> Unit,
     onSendTestNotification: () -> Unit,
     onToggleWakeScreen: () -> Unit,
+    onToggleSkipPreExisting: () -> Unit,
+    onToggleAutoStart: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit,
+    onMarkAllRead: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
     var showLogsScreen by remember { mutableStateOf(false) }
@@ -115,6 +119,10 @@ fun BridgeScreen(
             onMakeDiscoverable = onMakeDiscoverable,
             onSendTestNotification = onSendTestNotification,
             onToggleWakeScreen = onToggleWakeScreen,
+            onToggleSkipPreExisting = onToggleSkipPreExisting,
+            onToggleAutoStart = onToggleAutoStart,
+            onRequestBatteryOptimization = onRequestBatteryOptimization,
+            onMarkAllRead = onMarkAllRead,
             onOpenLogs = { showLogsScreen = true },
         )
     }
@@ -129,6 +137,10 @@ private fun BridgeHomeScreen(
     onMakeDiscoverable: () -> Unit,
     onSendTestNotification: () -> Unit,
     onToggleWakeScreen: () -> Unit,
+    onToggleSkipPreExisting: () -> Unit,
+    onToggleAutoStart: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit,
+    onMarkAllRead: () -> Unit,
     onOpenLogs: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
@@ -236,7 +248,7 @@ private fun BridgeHomeScreen(
                     },
                     label = {
                         Text(
-                            text = if (isRunning) "Desligar Ponte" else "Ativar Ponte ANCS",
+                            text = if (isRunning) "Desconectar" else "Conectar ao iPhone",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.SemiBold,
@@ -244,7 +256,7 @@ private fun BridgeHomeScreen(
                     },
                     secondaryLabel = {
                         Text(
-                            text = if (isRunning) "Encerrar serviço em segundo plano" else "Iniciar ponte BLE com iPhone",
+                            text = if (isRunning) "Pausar conexão em segundo plano" else "Conecta automaticamente ao iPhone",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -258,6 +270,51 @@ private fun BridgeHomeScreen(
 
             item(key = "section_settings") {
                 SectionHeading("Ajustes Rápidos")
+            }
+
+            item(key = "skip_pre_existing_toggle") {
+                ToggleChip(
+                    modifier = Modifier.fillMaxWidth(),
+                    checked = uiState.skipPreExistingOnConnect,
+                    onCheckedChange = { onToggleSkipPreExisting() },
+                    appIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_notification),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Somente Novas",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = if (uiState.skipPreExistingOnConnect) {
+                                "Ignora antigas ao conectar"
+                            } else {
+                                "Puxa até 5 pendentes"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    toggleControl = {
+                        Icon(
+                            imageVector = ToggleChipDefaults.switchIcon(checked = uiState.skipPreExistingOnConnect),
+                            contentDescription = null,
+                        )
+                    },
+                    colors = ToggleChipDefaults.toggleChipColors(
+                        checkedStartBackgroundColor = Color(0xFF142B3E),
+                        checkedEndBackgroundColor = Color(0xFF1A3A52),
+                        uncheckedStartBackgroundColor = MaterialTheme.colors.surface,
+                        uncheckedEndBackgroundColor = MaterialTheme.colors.surface,
+                    ),
+                )
             }
 
             item(key = "wake_toggle") {
@@ -301,6 +358,91 @@ private fun BridgeHomeScreen(
                 )
             }
 
+            item(key = "boot_toggle") {
+                ToggleChip(
+                    modifier = Modifier.fillMaxWidth(),
+                    checked = uiState.autoStartOnBoot,
+                    onCheckedChange = { onToggleAutoStart() },
+                    appIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_power),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Abrir ao Ligar",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = if (uiState.autoStartOnBoot) "Conecta ao reiniciar" else "Apenas manual",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    toggleControl = {
+                        Icon(
+                            imageVector = ToggleChipDefaults.switchIcon(checked = uiState.autoStartOnBoot),
+                            contentDescription = null,
+                        )
+                    },
+                    colors = ToggleChipDefaults.toggleChipColors(
+                        checkedStartBackgroundColor = Color(0xFF142B3E),
+                        checkedEndBackgroundColor = Color(0xFF1A3A52),
+                        uncheckedStartBackgroundColor = MaterialTheme.colors.surface,
+                        uncheckedEndBackgroundColor = MaterialTheme.colors.surface,
+                    ),
+                )
+            }
+
+            item(key = "battery_chip") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onRequestBatteryOptimization,
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ui_power),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (uiState.batteryOptimizationIgnored) {
+                                "Bateria: Protegido"
+                            } else {
+                                "Liberar 2º Plano"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = if (uiState.batteryOptimizationIgnored) {
+                                "Sem restrições de energia"
+                            } else {
+                                "Evita desconexões com tela apagada"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = if (uiState.batteryOptimizationIgnored) {
+                        ChipDefaults.secondaryChipColors()
+                    } else {
+                        ChipDefaults.chipColors(
+                            backgroundColor = Color(0xFF3E2723),
+                            contentColor = Color(0xFFFFCC80),
+                        )
+                    },
+                )
+            }
+
             item(key = "discoverable_chip") {
                 Chip(
                     modifier = Modifier.fillMaxWidth(),
@@ -312,8 +454,8 @@ private fun BridgeHomeScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     },
-                    label = { Text("Ficar Visível (BT)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    secondaryLabel = { Text("Descobrível no iPhone por 5 min", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("Ficar Visível", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    secondaryLabel = { Text("Aparecer no Bluetooth por 5 min", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = ChipDefaults.secondaryChipColors(),
                 )
             }
@@ -337,7 +479,15 @@ private fun BridgeHomeScreen(
 
             if (uiState.recentNotifications.isNotEmpty()) {
                 item(key = "section_recent") {
-                    SectionHeading("Recentes")
+                    SectionHeading("Recentes (${uiState.recentNotifications.size})")
+                }
+
+                item(key = "mark_all_read") {
+                    CompactChip(
+                        onClick = onMarkAllRead,
+                        label = { Text("Marcar todas como lidas", fontSize = 11.sp) },
+                        colors = ChipDefaults.secondaryChipColors(),
+                    )
                 }
 
                 items(
@@ -360,8 +510,8 @@ private fun BridgeHomeScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     },
-                    label = { Text("Diagnóstico & Logs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    secondaryLabel = { Text("${uiState.logs.size} eventos registrados", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("Atividade", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    secondaryLabel = { Text("${uiState.logs.size} registros", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = ChipDefaults.secondaryChipColors(),
                 )
             }
@@ -483,7 +633,7 @@ private fun HeroStatusCard(uiState: BridgeUiState) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "Watch6 iOS Bridge",
+            text = "iOS Bridge",
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colors.onSurfaceVariant,
@@ -527,7 +677,7 @@ private fun HeroStatusCard(uiState: BridgeUiState) {
 
         val peerText = uiState.connectedDeviceName
             ?: uiState.connectedDeviceAddress
-            ?: if (uiState.serviceRunning) "Toque em Buscar iPhone" else "Ponte desligada"
+            ?: if (uiState.serviceRunning) "Conexão automática ativa" else "Ponte desligada"
 
         Spacer(modifier = Modifier.height(4.dp))
         Box(
@@ -557,8 +707,8 @@ private fun HeroStatusCard(uiState: BridgeUiState) {
                 textColor = MaterialTheme.colors.primary,
             )
             MetricPill(
-                text = if (uiState.wakeScreenOnAlert) "Tela ON" else "Tela OFF",
-                textColor = if (uiState.wakeScreenOnAlert) Color(0xFF69F0AE) else MaterialTheme.colors.onSurfaceVariant,
+                text = if (uiState.skipPreExistingOnConnect) "Novas" else "Hist+5",
+                textColor = if (uiState.skipPreExistingOnConnect) Color(0xFF69F0AE) else Color(0xFFFFB74D),
             )
         }
     }
