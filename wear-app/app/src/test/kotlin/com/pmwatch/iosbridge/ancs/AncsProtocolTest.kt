@@ -1,6 +1,7 @@
 package com.pmwatch.iosbridge.ancs
 
 import com.pmwatch.iosbridge.model.AncsEventId
+import com.pmwatch.iosbridge.model.AncsNotificationEvent
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -222,6 +223,73 @@ class AncsProtocolTest {
         )
         assertEquals("App iOS", hashedUnknown.displayName)
         assertEquals(AppIconCategory.GENERIC, hashedUnknown.category)
+    }
+
+    @Test
+    fun processedUidStore_neverDropsLiveNotificationWhenUidReusedAfterIosReset() {
+        val store = ProcessedUidStore(initialUids = listOf(1, 2, 3, 42))
+
+        val liveReused = AncsNotificationEvent(
+            eventId = AncsEventId.ADDED,
+            eventFlags = 0x10, // NegativeAction only (not PreExisting)
+            categoryId = 4, // Social (WhatsApp/Instagram)
+            categoryCount = 1,
+            notificationUid = 2,
+        )
+        val decision = store.evaluateIncomingEvent(
+            event = liveReused,
+            skipPreExistingOnConnect = true,
+            preExistingFetchedThisSession = 0,
+            maxPreExistingBurst = 5,
+        )
+
+        assertEquals(IncomingUidDecision.FETCH_LIVE_AFTER_UID_RESET, decision)
+        assertTrue(store.contains(2))
+        assertFalse(store.contains(42))
+    }
+
+    @Test
+    fun processedUidStore_skipsOrLimitsPreExistingAndFreesRemovedUids() {
+        val store = ProcessedUidStore(initialUids = listOf(10))
+
+        val preExistingKnown = AncsNotificationEvent(
+            eventId = AncsEventId.ADDED,
+            eventFlags = 0x04, // PreExisting
+            categoryId = 4,
+            categoryCount = 2,
+            notificationUid = 10,
+        )
+        assertEquals(
+            IncomingUidDecision.SKIP_PRE_EXISTING,
+            store.evaluateIncomingEvent(preExistingKnown, true, 0, 5),
+        )
+        assertEquals(
+            IncomingUidDecision.SKIP_DUPLICATE_PRE_EXISTING,
+            store.evaluateIncomingEvent(preExistingKnown, false, 0, 5),
+        )
+
+        val preExistingNew = preExistingKnown.copy(notificationUid = 11)
+        assertEquals(
+            IncomingUidDecision.FETCH_PRE_EXISTING,
+            store.evaluateIncomingEvent(preExistingNew, false, 0, 5),
+        )
+        assertEquals(
+            IncomingUidDecision.SKIP_BURST_LIMIT,
+            store.evaluateIncomingEvent(preExistingKnown.copy(notificationUid = 12), false, 5, 5),
+        )
+
+        val removed = AncsNotificationEvent(
+            eventId = AncsEventId.REMOVED,
+            eventFlags = 0x00,
+            categoryId = 4,
+            categoryCount = 0,
+            notificationUid = 11,
+        )
+        assertEquals(
+            IncomingUidDecision.REMOVE,
+            store.evaluateIncomingEvent(removed, true, 0, 5),
+        )
+        assertFalse(store.contains(11))
     }
 
     private fun buildDataSourceResponse(

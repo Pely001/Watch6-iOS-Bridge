@@ -42,6 +42,7 @@ import com.pmwatch.iosbridge.ancs.AncsDataSourceAssembler
 import com.pmwatch.iosbridge.ancs.AncsDataSourceFrame
 import com.pmwatch.iosbridge.ancs.AncsProtocol
 import com.pmwatch.iosbridge.ancs.AppBrandCatalog
+import com.pmwatch.iosbridge.ancs.IncomingUidDecision
 import com.pmwatch.iosbridge.ancs.ProcessedUidStore
 import com.pmwatch.iosbridge.model.AncsEventId
 import com.pmwatch.iosbridge.model.AncsNotificationEvent
@@ -474,7 +475,7 @@ class AncsBridgeService : Service() {
                     stopIosBleScan(timedOut = false)
                     val targetDevice = runCatching { adapter.getRemoteDevice(targetAddress) }.getOrNull()
                     if (targetDevice != null) {
-                        connectToIosDevice(targetDevice, autoConnect = false)
+                        connectToIosDevice(targetDevice, autoConnect = false, forceReconnect = true)
                     } else {
                         logBridge("Endereço BLE inválido: $targetAddress", isError = true)
                     }
@@ -883,7 +884,11 @@ class AncsBridgeService : Service() {
         }, delayMs)
     }
 
-    private fun connectToIosDevice(device: BluetoothDevice, autoConnect: Boolean) {
+    private fun connectToIosDevice(
+        device: BluetoothDevice,
+        autoConnect: Boolean,
+        forceReconnect: Boolean = false,
+    ) {
         if (!isRunning) return
         stopIosBleScan(timedOut = false)
 
@@ -891,13 +896,13 @@ class AncsBridgeService : Service() {
         if (currentGatt != null) {
             val sameDevice = currentGatt.device?.address == device.address
             val stage = BridgeStateRepository.uiState.value.stage
-            if (sameDevice) {
-                if (stage == ConnectionStage.SUBSCRIBED || stage == ConnectionStage.BONDING) {
-                    return
-                }
-                if (autoConnect && isConnectingGatt) {
-                    return
-                }
+            if (!forceReconnect && sameDevice &&
+                (stage == ConnectionStage.SUBSCRIBED ||
+                    stage == ConnectionStage.BONDING ||
+                    stage == ConnectionStage.CONNECTING ||
+                    isConnectingGatt)
+            ) {
+                return
             }
             closeClientGatt()
         }
@@ -1089,33 +1094,42 @@ class AncsBridgeService : Service() {
             return
         }
 
-        if (event.eventId == AncsEventId.REMOVED) {
-            pendingDebouncedUids.remove(event.notificationUid)?.let { mainHandler.removeCallbacks(it) }
-            pendingEvents.remove(event.notificationUid)
-            activeDismissibleUids.remove(event.notificationUid)
-            processedUidStore.markProcessed(event.notificationUid)
-            BridgeStateRepository.removeRecentNotification(event.notificationUid)
-            WearNotificationHelper.cancelIosNotification(this, event.notificationUid)
-            return
-        }
+        val decision = processedUidStore.evaluateIncomingEvent(
+            event = event,
+            skipPreExistingOnConnect = shouldSkipPreExisting(),
+            preExistingFetchedThisSession = preExistingFetchedThisSession,
+            maxPreExistingBurst = MAX_PRE_EXISTING_BURST,
+        )
+        Log.d(
+            TAG,
+            "ANCS uid=${event.notificationUid} evt=${event.eventId} flags=0x${event.eventFlags.toString(16)} cat=${event.categoryId} decision=$decision",
+        )
 
-        if (event.isPreExisting) {
-            if (shouldSkipPreExisting()) {
-                processedUidStore.markProcessed(event.notificationUid)
+        when (decision) {
+            IncomingUidDecision.REMOVE -> {
+                pendingDebouncedUids.remove(event.notificationUid)?.let { mainHandler.removeCallbacks(it) }
+                pendingEvents.remove(event.notificationUid)
+                activeDismissibleUids.remove(event.notificationUid)
+                BridgeStateRepository.removeRecentNotification(event.notificationUid)
+                WearNotificationHelper.cancelIosNotification(this, event.notificationUid)
                 return
             }
-            if (processedUidStore.contains(event.notificationUid) ||
-                preExistingFetchedThisSession >= MAX_PRE_EXISTING_BURST
-            ) {
-                return
+
+            IncomingUidDecision.SKIP_PRE_EXISTING,
+            IncomingUidDecision.SKIP_DUPLICATE_PRE_EXISTING,
+            IncomingUidDecision.SKIP_BURST_LIMIT,
+            -> return
+
+            IncomingUidDecision.FETCH_PRE_EXISTING -> {
+                preExistingFetchedThisSession++
             }
-            preExistingFetchedThisSession++
-            processedUidStore.markProcessed(event.notificationUid)
-        } else {
-            if (event.eventId == AncsEventId.ADDED && processedUidStore.contains(event.notificationUid)) {
-                return
+
+            IncomingUidDecision.FETCH_LIVE_AFTER_UID_RESET -> {
+                preExistingFetchedThisSession = 0
+                logBridge("Histórico de notificações renovado para nova sessão do iPhone")
             }
-            processedUidStore.markProcessed(event.notificationUid)
+
+            IncomingUidDecision.FETCH_LIVE -> Unit
         }
 
         pendingEvents[event.notificationUid] = event
