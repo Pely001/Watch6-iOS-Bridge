@@ -42,6 +42,7 @@ data class RecentNotificationUi(
     val timestamp: String,
     val supportsDismiss: Boolean = false,
     val isWhatsApp: Boolean = false,
+    val isTelegram: Boolean = false,
 )
 
 /**

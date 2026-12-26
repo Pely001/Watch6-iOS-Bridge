@@ -75,6 +75,20 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".TelegramActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_telegram_launcher"
+            android:label="Telegram"
+            android:launchMode="singleTop"
+            android:roundIcon="@mipmap/ic_telegram_launcher_round"
+            android:taskAffinity="com.pmwatch.iosbridge.telegram">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".ble.AncsBridgeService"
             android:enabled="true"

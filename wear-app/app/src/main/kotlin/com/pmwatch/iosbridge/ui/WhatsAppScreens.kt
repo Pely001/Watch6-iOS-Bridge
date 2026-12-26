@@ -69,6 +69,7 @@ import androidx.wear.compose.material.ToggleChipDefaults
 import androidx.wear.compose.material.Vignette
 import androidx.wear.compose.material.VignettePosition
 import com.pmwatch.iosbridge.R
+import com.pmwatch.iosbridge.whatsapp.MessagingPlatform
 import com.pmwatch.iosbridge.whatsapp.WhatsAppApiClient
 import com.pmwatch.iosbridge.whatsapp.WhatsAppChat
 import com.pmwatch.iosbridge.whatsapp.WhatsAppMessage
@@ -88,6 +89,7 @@ internal enum class WhatsAppRoute {
     THREAD,
     KEYBOARD_INPUT,
     PAIR,
+    TELEGRAM_AUTH,
     SERVER_SETTINGS,
 }
 
@@ -128,6 +130,7 @@ private val AVATAR_PALETTE = listOf(
 
 @Composable
 internal fun WhatsAppOverlayHost(
+    platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
     serverConfig: WhatsAppServerConfig,
     initialRoute: WhatsAppRoute,
     pendingTarget: WhatsAppNotificationTarget?,
@@ -140,6 +143,7 @@ internal fun WhatsAppOverlayHost(
     onRequestVoiceInput: ((String) -> Unit) -> Unit,
     onClose: () -> Unit,
 ) {
+    var activePlatform by remember(platform) { mutableStateOf(platform) }
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf(initialRoute) }
     var keyboardRequest by remember { mutableStateOf<KeyboardInputRequest?>(null) }
@@ -158,6 +162,9 @@ internal fun WhatsAppOverlayHost(
     var draftReplyText by remember { mutableStateOf("") }
     var pendingClientMsgId by remember { mutableStateOf(UUID.randomUUID().toString()) }
     var pairPhoneDraft by remember { mutableStateOf("") }
+    var tgPhoneDraft by remember { mutableStateOf("") }
+    var tgCodeDraft by remember { mutableStateOf("") }
+    var tgPasswordDraft by remember { mutableStateOf("") }
 
     val scope = rememberCoroutineScope()
 
@@ -167,7 +174,7 @@ internal fun WhatsAppOverlayHost(
         route = WhatsAppRoute.KEYBOARD_INPUT
     }
 
-    fun refreshChats() {
+    fun refreshChats(targetPlatform: MessagingPlatform = activePlatform) {
         if (!serverConfig.isConfigured) {
             errorMsg = "Configure a URL e o Token do servidor."
             return
@@ -175,21 +182,30 @@ internal fun WhatsAppOverlayHost(
         scope.launch {
             isLoading = true
             errorMsg = null
-            WhatsAppApiClient.fetchStatus(serverConfig).onSuccess { status = it }
-            WhatsAppApiClient.fetchChats(serverConfig, limit = 15)
-                .onSuccess { chats = it }
-                .onFailure { errorMsg = it.message ?: "Erro ao carregar chats" }
+            val st = WhatsAppApiClient.fetchStatus(serverConfig, targetPlatform).getOrNull()
+            if (st != null) status = st
+            if (st == null || st.state == "connected") {
+                WhatsAppApiClient.fetchChats(serverConfig, limit = 15, platform = targetPlatform)
+                    .onSuccess { chats = it }
+                    .onFailure {
+                        if (st?.state != "not_configured" && st?.state != "needs_auth") {
+                            errorMsg = it.message ?: "Erro ao carregar chats"
+                        }
+                    }
+            } else {
+                chats = emptyList()
+            }
             isLoading = false
         }
     }
 
-    fun openChat(chat: WhatsAppChat) {
+    fun openChat(chat: WhatsAppChat, targetPlatform: MessagingPlatform = activePlatform) {
         selectedChat = chat
         route = WhatsAppRoute.THREAD
         scope.launch {
             isLoading = true
             errorMsg = null
-            WhatsAppApiClient.fetchMessages(serverConfig, chat.jid, limit = 20)
+            WhatsAppApiClient.fetchMessages(serverConfig, chat.jid, limit = 20, platform = targetPlatform)
                 .onSuccess { messages = it }
                 .onFailure { errorMsg = it.message ?: "Erro ao carregar mensagens" }
             isLoading = false
@@ -200,6 +216,7 @@ internal fun WhatsAppOverlayHost(
         val chat = selectedChat ?: return
         val clean = textToSend.trim()
         if (clean.isBlank()) return
+        val targetPlatform = activePlatform
         scope.launch {
             isLoading = true
             errorMsg = null
@@ -209,6 +226,7 @@ internal fun WhatsAppOverlayHost(
                 chatJid = chat.jid,
                 text = clean,
                 clientMsgId = pendingClientMsgId,
+                platform = targetPlatform,
             ).onSuccess {
                 pendingClientMsgId = UUID.randomUUID().toString()
                 draftReplyText = ""
@@ -217,12 +235,12 @@ internal fun WhatsAppOverlayHost(
                     onDismissNotificationUid(uidToDismiss)
                     activeNotificationUid = null
                 }
-                openChat(chat)
-                // Re-fetch shortly to pick up ✓✓ delivery/read receipts from WhatsApp.
+                openChat(chat, targetPlatform)
+                // Re-fetch shortly to pick up ✓✓ delivery/read receipts.
                 scope.launch {
                     delay(1800)
                     if (route == WhatsAppRoute.THREAD && selectedChat?.jid == chat.jid) {
-                        WhatsAppApiClient.fetchMessages(serverConfig, chat.jid, limit = 20)
+                        WhatsAppApiClient.fetchMessages(serverConfig, chat.jid, limit = 20, platform = targetPlatform)
                             .onSuccess { messages = it }
                     }
                 }
@@ -235,6 +253,7 @@ internal fun WhatsAppOverlayHost(
 
     LaunchedEffect(pendingTarget) {
         val target = pendingTarget ?: return@LaunchedEffect
+        activePlatform = target.platform
         activeNotificationUid = target.notificationUid
 
         if (!serverConfig.isConfigured) {
@@ -252,36 +271,37 @@ internal fun WhatsAppOverlayHost(
             title = target.title,
             subtitle = target.subtitle,
             message = target.message,
+            platform = target.platform,
         )
         onClearPendingTarget()
 
         resolveRes.onSuccess { res ->
             when {
                 res.match == "exact" && res.candidates.isNotEmpty() -> {
-                    openChat(res.candidates.first())
+                    openChat(res.candidates.first(), target.platform)
                 }
                 res.candidates.isNotEmpty() -> {
                     candidateChats = res.candidates
                     route = WhatsAppRoute.CHATS
-                    refreshChats()
+                    refreshChats(target.platform)
                 }
                 else -> {
                     route = WhatsAppRoute.CHATS
                     infoMsg = "Selecione: ${target.title}"
-                    refreshChats()
+                    refreshChats(target.platform)
                 }
             }
         }.onFailure {
             route = WhatsAppRoute.CHATS
             errorMsg = it.message ?: "Erro ao localizar conversa"
-            refreshChats()
+            refreshChats(target.platform)
         }
         isLoading = false
     }
 
-    LaunchedEffect(route, serverConfig) {
+    LaunchedEffect(route, activePlatform, serverConfig) {
         if (route == WhatsAppRoute.CHATS && pendingTarget == null && chats.isEmpty() && serverConfig.isConfigured) {
-            refreshChats()
+            refreshChats(activePlatform)
         }
     }
 
@@ -292,6 +312,7 @@ internal fun WhatsAppOverlayHost(
             WhatsAppRoute.KEYBOARD_INPUT -> route = previousRoute
             WhatsAppRoute.THREAD -> route = WhatsAppRoute.CHATS
             WhatsAppRoute.PAIR -> route = WhatsAppRoute.SERVER_SETTINGS
+            WhatsAppRoute.TELEGRAM_AUTH -> route = WhatsAppRoute.CHATS
             WhatsAppRoute.SERVER_SETTINGS -> {
                 if (initialRoute == WhatsAppRoute.SERVER_SETTINGS) {
                     onClose()
@@ -310,6 +331,7 @@ internal fun WhatsAppOverlayHost(
         } else {
             when (route) {
                 WhatsAppRoute.CHATS -> WhatsAppChatsScreen(
+                    platform = activePlatform,
                     serverConfig = serverConfig,
                     status = status,
                     chats = chats,
@@ -317,9 +339,15 @@ internal fun WhatsAppOverlayHost(
                     isLoading = isLoading,
                     errorMsg = errorMsg,
                     infoMsg = infoMsg,
-                    onRefresh = { refreshChats() },
-                    onOpenChat = { openChat(it) },
-                    onOpenPair = { route = WhatsAppRoute.PAIR },
+                    onRefresh = { refreshChats(activePlatform) },
+                    onOpenChat = { openChat(it, activePlatform) },
+                    onOpenAuth = {
+                        route = if (activePlatform == MessagingPlatform.TELEGRAM) {
+                            WhatsAppRoute.TELEGRAM_AUTH
+                        } else {
+                            WhatsAppRoute.PAIR
+                        }
+                    },
                     onOpenSettings = { route = WhatsAppRoute.SERVER_SETTINGS },
                     onBack = handleBack,
                 )
@@ -330,13 +358,14 @@ internal fun WhatsAppOverlayHost(
                         route = WhatsAppRoute.CHATS
                     } else {
                         WhatsAppThreadScreen(
+                            platform = activePlatform,
                             chat = chat,
                             messages = messages,
                             draftText = draftReplyText,
                             isLoading = isLoading,
                             errorMsg = errorMsg,
                             infoMsg = infoMsg,
-                            onRefresh = { openChat(chat) },
+                            onRefresh = { openChat(chat, activePlatform) },
                             onVoiceReply = {
                                 onRequestVoiceInput { recognized ->
                                     if (recognized.isNotBlank()) {
@@ -403,7 +432,68 @@ internal fun WhatsAppOverlayHost(
                         )
                     },
                     onSuccess = {
-                        refreshChats()
+                        refreshChats(MessagingPlatform.WHATSAPP)
+                        route = WhatsAppRoute.CHATS
+                    },
+                    onBack = handleBack,
+                )
+
+                WhatsAppRoute.TELEGRAM_AUTH -> TelegramAuthScreen(
+                    serverConfig = serverConfig,
+                    initialState = status?.state ?: "needs_auth",
+                    phone = tgPhoneDraft,
+                    code = tgCodeDraft,
+                    password = tgPasswordDraft,
+                    onEditPhone = {
+                        openKeyboardInput(
+                            KeyboardInputRequest(
+                                title = "Número Telegram (+DDI)",
+                                initialValue = tgPhoneDraft,
+                                placeholder = "+5581999999999",
+                                confirmLabel = "OK",
+                                keyboardType = KeyboardType.Phone,
+                                onConfirm = { typed ->
+                                    val digits = typed.filter { it.isDigit() }
+                                    tgPhoneDraft = if (digits.isNotEmpty()) "+$digits" else ""
+                                    route = WhatsAppRoute.TELEGRAM_AUTH
+                                },
+                            ),
+                        )
+                    },
+                    onEditCode = {
+                        openKeyboardInput(
+                            KeyboardInputRequest(
+                                title = "Código Telegram",
+                                initialValue = tgCodeDraft,
+                                placeholder = "12345",
+                                confirmLabel = "OK",
+                                keyboardType = KeyboardType.Phone,
+                                onConfirm = { typed ->
+                                    tgCodeDraft = typed.filter { it.isDigit() }
+                                    route = WhatsAppRoute.TELEGRAM_AUTH
+                                },
+                            ),
+                        )
+                    },
+                    onEditPassword = {
+                        openKeyboardInput(
+                            KeyboardInputRequest(
+                                title = "Senha 2FA Telegram",
+                                initialValue = tgPasswordDraft,
+                                placeholder = "Senha da nuvem",
+                                confirmLabel = "OK",
+                                keyboardType = KeyboardType.Text,
+                                onConfirm = { typed ->
+                                    tgPasswordDraft = typed
+                                    route = WhatsAppRoute.TELEGRAM_AUTH
+                                },
+                            ),
+                        )
+                    },
+                    onSuccess = {
+                        tgCodeDraft = ""
+                        tgPasswordDraft = ""
+                        refreshChats(MessagingPlatform.TELEGRAM)
                         route = WhatsAppRoute.CHATS
                     },
                     onBack = handleBack,
@@ -443,6 +533,7 @@ internal fun WhatsAppOverlayHost(
 
 @Composable
 private fun WhatsAppChatsScreen(
+    platform: MessagingPlatform,
     serverConfig: WhatsAppServerConfig,
     status: WhatsAppServerStatus?,
     chats: List<WhatsAppChat>,
@@ -452,10 +543,24 @@ private fun WhatsAppChatsScreen(
     infoMsg: String?,
     onRefresh: () -> Unit,
     onOpenChat: (WhatsAppChat) -> Unit,
-    onOpenPair: () -> Unit,
+    onOpenAuth: () -> Unit,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val accentColor = Color(platform.accentColorHex)
+    val bubbleOutColor = Color(platform.bubbleOutHex)
+    val iconRes = if (platform == MessagingPlatform.TELEGRAM) {
+        R.drawable.ic_app_telegram
+    } else {
+        R.drawable.ic_app_whatsapp
+    }
+    val needsAuthAction = !serverConfig.isConfigured ||
+        status?.state == "needs_pairing" ||
+        status?.state == "logged_out" ||
+        status?.state == "needs_auth" ||
+        status?.state == "waiting_code" ||
+        status?.state == "waiting_password"
+
     WearListContainer {
         item(key = "wa_brand_header") {
             Row(
@@ -468,27 +573,27 @@ private fun WhatsAppChatsScreen(
                     modifier = Modifier
                         .size(22.dp)
                         .clip(CircleShape)
-                        .background(WA_GREEN),
+                        .background(accentColor),
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_app_whatsapp),
+                        painter = painterResource(iconRes),
                         contentDescription = null,
-                        tint = Color.Black,
+                        tint = if (platform == MessagingPlatform.WHATSAPP) Color.Black else Color.White,
                         modifier = Modifier.size(14.dp),
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "WhatsApp",
+                    text = platform.label,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 val dotColor = when (status?.state) {
-                    "connected" -> WA_GREEN
-                    "needs_pairing", "connecting" -> Color(0xFFFFB74D)
-                    "logged_out" -> Color(0xFFFF5252)
+                    "connected" -> accentColor
+                    "needs_pairing", "connecting", "needs_auth", "waiting_code", "waiting_password" -> Color(0xFFFFB74D)
+                    "logged_out", "not_configured" -> Color(0xFFFF5252)
                     else -> WA_SUBTEXT
                 }
                 Box(
@@ -500,21 +605,32 @@ private fun WhatsAppChatsScreen(
             }
         }
 
-        if (!serverConfig.isConfigured || status?.state == "needs_pairing" || status?.state == "logged_out") {
+        if (status?.state == "not_configured") {
+            item(key = "tg_not_cfg") {
+                StatusBanner(
+                    text = "Defina TELEGRAM_API_ID e TELEGRAM_API_HASH no .env do servidor.",
+                    isError = true,
+                )
+            }
+        } else if (needsAuthAction) {
             item(key = "wa_action_needed") {
                 Chip(
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = if (!serverConfig.isConfigured) onOpenSettings else onOpenPair,
+                    onClick = if (!serverConfig.isConfigured) onOpenSettings else onOpenAuth,
                     label = {
                         Text(
-                            text = if (!serverConfig.isConfigured) "Configurar Servidor" else "Parear (8 dígitos)",
+                            text = when {
+                                !serverConfig.isConfigured -> "Configurar Servidor"
+                                platform == MessagingPlatform.TELEGRAM -> "Conectar Telegram"
+                                else -> "Parear (8 dígitos)"
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.SemiBold,
                         )
                     },
                     colors = ChipDefaults.chipColors(
-                        backgroundColor = WA_BUBBLE_OUT,
+                        backgroundColor = bubbleOutColor,
                         contentColor = Color.White,
                     ),
                 )
@@ -533,12 +649,12 @@ private fun WhatsAppChatsScreen(
                 Text(
                     text = "Da notificação",
                     fontSize = 11.sp,
-                    color = WA_GREEN,
+                    color = accentColor,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
             items(candidateChats, key = { "cand_${it.jid}" }) { chat ->
-                WhatsAppChatRow(chat = chat, highlight = true, onClick = { onOpenChat(chat) })
+                WhatsAppChatRow(chat = chat, highlight = true, accentColor = accentColor, onClick = { onOpenChat(chat) })
             }
         }
 
@@ -558,7 +674,7 @@ private fun WhatsAppChatsScreen(
             }
         } else {
             items(chats, key = { "chat_${it.jid}" }) { chat ->
-                WhatsAppChatRow(chat = chat, highlight = false, onClick = { onOpenChat(chat) })
+                WhatsAppChatRow(chat = chat, highlight = false, accentColor = accentColor, onClick = { onOpenChat(chat) })
             }
         }
 
@@ -601,6 +717,7 @@ private fun WhatsAppChatsScreen(
 private fun WhatsAppChatRow(
     chat: WhatsAppChat,
     highlight: Boolean,
+    accentColor: Color = WA_GREEN,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(18.dp)
@@ -613,7 +730,7 @@ private fun WhatsAppChatRow(
             .clip(shape)
             .background(bgColor)
             .then(
-                if (highlight) Modifier.border(1.dp, WA_GREEN.copy(alpha = 0.65f), shape) else Modifier,
+                if (highlight) Modifier.border(1.dp, accentColor.copy(alpha = 0.65f), shape) else Modifier,
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 8.dp),
@@ -641,7 +758,7 @@ private fun WhatsAppChatRow(
                     Text(
                         text = formatUnixTime(chat.lastTimestamp),
                         fontSize = 9.sp,
-                        color = if (hasUnread) WA_GREEN else WA_SUBTEXT,
+                        color = if (hasUnread) accentColor else WA_SUBTEXT,
                         fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Normal,
                     )
                 }
@@ -666,7 +783,7 @@ private fun WhatsAppChatRow(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(WA_GREEN)
+                            .background(accentColor)
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     ) {
                         Text(
@@ -684,6 +801,7 @@ private fun WhatsAppChatRow(
 
 @Composable
 private fun WhatsAppThreadScreen(
+    platform: MessagingPlatform,
     chat: WhatsAppChat,
     messages: List<WhatsAppMessage>,
     draftText: String,
@@ -698,6 +816,9 @@ private fun WhatsAppThreadScreen(
     onQuickReply: (String) -> Unit,
     onBack: () -> Unit,
 ) {
+    val accentColor = Color(platform.accentColorHex)
+    val tealColor = Color(platform.tealColorHex)
+    val bubbleOutColor = Color(platform.bubbleOutHex)
     val listState = rememberScalingLazyListState()
     val focusRequester = remember { FocusRequester() }
     val coroutineScope = rememberCoroutineScope()
@@ -769,7 +890,7 @@ private fun WhatsAppThreadScreen(
                 }
             } else {
                 items(messages, key = { "msg_${it.id}_${it.timestamp}" }) { msg ->
-                    WhatsAppBubble(msg = msg, isGroup = chat.isGroup)
+                    WhatsAppBubble(msg = msg, isGroup = chat.isGroup, bubbleOutColor = bubbleOutColor)
                 }
             }
 
@@ -786,7 +907,7 @@ private fun WhatsAppThreadScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(WA_BUBBLE_OUT)
+                            .background(bubbleOutColor)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -802,7 +923,7 @@ private fun WhatsAppThreadScreen(
                                 onClick = onSendDraft,
                                 enabled = !isLoading,
                                 label = { Text(if (isLoading) "..." else "Enviar", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                                colors = ChipDefaults.chipColors(backgroundColor = WA_GREEN, contentColor = Color.Black),
+                                colors = ChipDefaults.chipColors(backgroundColor = accentColor, contentColor = Color.Black),
                             )
                             CompactChip(
                                 onClick = onDiscardDraft,
@@ -825,7 +946,7 @@ private fun WhatsAppThreadScreen(
                         enabled = !isLoading,
                         label = { Text("Voz", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                         colors = ChipDefaults.chipColors(
-                            backgroundColor = WA_GREEN,
+                            backgroundColor = accentColor,
                             contentColor = Color.Black,
                         ),
                     )
@@ -834,7 +955,7 @@ private fun WhatsAppThreadScreen(
                         enabled = !isLoading,
                         label = { Text("Teclado", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
                         colors = ChipDefaults.chipColors(
-                            backgroundColor = WA_TEAL,
+                            backgroundColor = tealColor,
                             contentColor = Color.White,
                         ),
                     )
@@ -890,8 +1011,12 @@ private fun WhatsAppThreadScreen(
 }
 
 @Composable
-private fun WhatsAppBubble(msg: WhatsAppMessage, isGroup: Boolean) {
-    val bgColor = if (msg.fromMe) WA_BUBBLE_OUT else WA_BUBBLE_IN
+private fun WhatsAppBubble(
+    msg: WhatsAppMessage,
+    isGroup: Boolean,
+    bubbleOutColor: Color = WA_BUBBLE_OUT,
+) {
+    val bgColor = if (msg.fromMe) bubbleOutColor else WA_BUBBLE_IN
     val align = if (msg.fromMe) Alignment.End else Alignment.Start
     val bubbleShape = RoundedCornerShape(
         topStart = 14.dp,
@@ -1075,6 +1200,143 @@ private fun WearKeyboardInputScreen(
                     colors = ChipDefaults.chipColors(backgroundColor = WA_GREEN, contentColor = Color.Black),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TelegramAuthScreen(
+    serverConfig: WhatsAppServerConfig,
+    initialState: String,
+    phone: String,
+    code: String,
+    password: String,
+    onEditPhone: () -> Unit,
+    onEditCode: () -> Unit,
+    onEditPassword: () -> Unit,
+    onSuccess: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var step by remember(initialState) { mutableStateOf(initialState) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val tgBlue = Color(MessagingPlatform.TELEGRAM.accentColorHex)
+
+    WearListContainer {
+        item(key = "tg_auth_title") {
+            Text(
+                text = "Conectar Telegram",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = tgBlue,
+            )
+        }
+
+        if (step != "waiting_password") {
+            item(key = "tg_phone") {
+                WearInputChip(
+                    label = "Número (+DDI)",
+                    value = phone,
+                    placeholder = "Toque (ex: +5581999999999)",
+                    onClick = onEditPhone,
+                )
+            }
+
+            item(key = "tg_send_code") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        scope.launch {
+                            isLoading = true
+                            errorMsg = null
+                            infoMsg = null
+                            WhatsAppApiClient.telegramSendCode(serverConfig, phone)
+                                .onSuccess {
+                                    step = "waiting_code"
+                                    infoMsg = "Código enviado ao Telegram do iPhone"
+                                }
+                                .onFailure { errorMsg = it.message ?: "Erro ao enviar código" }
+                            isLoading = false
+                        }
+                    },
+                    enabled = !isLoading && phone.filter { it.isDigit() }.length >= 10,
+                    label = { Text(if (isLoading) "Enviando..." else "Enviar Código") },
+                    colors = ChipDefaults.chipColors(backgroundColor = tgBlue, contentColor = Color.Black),
+                )
+            }
+        }
+
+        if (step == "waiting_code" || code.isNotBlank()) {
+            item(key = "tg_code") {
+                WearInputChip(
+                    label = "Código recebido",
+                    value = code,
+                    placeholder = "Toque para digitar código",
+                    onClick = onEditCode,
+                )
+            }
+        }
+
+        if (step == "waiting_password") {
+            item(key = "tg_pass") {
+                WearInputChip(
+                    label = "Senha 2FA (Nuvem)",
+                    value = if (password.isBlank()) "" else "••••••",
+                    placeholder = "Toque para digitar senha 2FA",
+                    onClick = onEditPassword,
+                )
+            }
+        }
+
+        if (step == "waiting_code" || step == "waiting_password" || code.isNotBlank()) {
+            item(key = "tg_verify_btn") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        scope.launch {
+                            isLoading = true
+                            errorMsg = null
+                            infoMsg = null
+                            WhatsAppApiClient.telegramVerifyCode(serverConfig, code, password)
+                                .onSuccess { needsPassword ->
+                                    if (needsPassword) {
+                                        step = "waiting_password"
+                                        infoMsg = "Conta possui senha 2FA; informe abaixo"
+                                    } else {
+                                        onSuccess()
+                                    }
+                                }
+                                .onFailure { errorMsg = it.message ?: "Falha na verificação" }
+                            isLoading = false
+                        }
+                    },
+                    enabled = !isLoading && (code.isNotBlank() || (step == "waiting_password" && password.isNotBlank())),
+                    label = {
+                        Text(
+                            if (isLoading) "Verificando..." else if (step == "waiting_password") "Entrar com 2FA" else "Confirmar Código",
+                        )
+                    },
+                    colors = ChipDefaults.chipColors(backgroundColor = tgBlue, contentColor = Color.Black),
+                )
+            }
+        }
+
+        if (!infoMsg.isNullOrBlank()) {
+            item(key = "tg_auth_info") { StatusBanner(infoMsg!!, isError = false) }
+        }
+        if (!errorMsg.isNullOrBlank()) {
+            item(key = "tg_auth_err") { StatusBanner(errorMsg!!, isError = true) }
+        }
+
+        item(key = "tg_auth_back") {
+            CompactChip(
+                onClick = onBack,
+                label = { Text("Voltar", fontSize = 11.sp) },
+                colors = ChipDefaults.chipColors(backgroundColor = WA_SURFACE, contentColor = Color.White),
+            )
         }
     }
 }

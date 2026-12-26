@@ -66,4 +66,7 @@ Todas as rotas abaixo (exceto `/api/v1/health`) exigem `Authorization: Bearer <A
 - `GET /api/v1/whatsapp/chats/{jid}/messages?limit=20` (ou `/sessions/{sessionId}/chats/{jid}/messages`)
 - `POST /api/v1/whatsapp/resolve` (ou `/sessions/{sessionId}/resolve`) — resolve notificação ANCS para JID
 - `POST /api/v1/whatsapp/messages` (ou `/sessions/{sessionId}/messages`) — envia texto idempotente (`clientMsgId`)
+- `GET /api/v1/telegram/status` — estado da sessão MTProto (requer `TELEGRAM_API_ID` e `TELEGRAM_API_HASH` no `.env`)
+- `POST /api/v1/telegram/auth/send-code` e `POST /api/v1/telegram/auth/verify` — login via código + 2FA
+- `GET /api/v1/telegram/chats`, `GET /api/v1/telegram/chats/{jid}/messages`, `POST /api/v1/telegram/resolve`, `POST /api/v1/telegram/messages`
 - `GET /api/v1/health/summary` — reservado para a Fase 2 (Saúde)

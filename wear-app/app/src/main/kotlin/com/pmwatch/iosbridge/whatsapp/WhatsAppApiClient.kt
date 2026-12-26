@@ -11,36 +11,45 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 /**
- * Lightweight on-demand HTTP/JSON client for the homeserver WhatsApp REST API.
- * Uses short-lived connections only while the user interacts with WhatsApp screens to avoid
+ * Lightweight on-demand HTTP/JSON client for the homeserver WhatsApp and Telegram REST APIs.
+ * Uses short-lived connections only while the user interacts with messaging screens to avoid
  * draining Wear OS battery with idle background sockets.
  */
 object WhatsAppApiClient {
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 12_000
 
-    suspend fun fetchStatus(config: WhatsAppServerConfig): Result<WhatsAppServerStatus> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val path = "/api/v1/whatsapp/sessions/${encodeSegment(config.sessionId)}/status"
-                val obj = requestJson(config, "GET", path)
-                WhatsAppServerStatus(
-                    sessionId = obj.optString("sessionId", config.sessionId),
-                    label = obj.optString("label", "WhatsApp"),
-                    state = obj.optString("state", "disconnected"),
-                    phoneJid = obj.optString("phoneJid", ""),
-                    pushName = obj.optString("pushName", ""),
-                    pairingCode = obj.optString("pairingCode", ""),
-                    lastError = obj.optString("lastError", ""),
-                    uptimeSec = obj.optLong("uptimeSec", 0L),
-                )
-            }
+    private fun basePath(config: WhatsAppServerConfig, platform: MessagingPlatform): String {
+        return when (platform) {
+            MessagingPlatform.WHATSAPP -> "/api/v1/whatsapp/sessions/${encodeSegment(config.sessionId)}"
+            MessagingPlatform.TELEGRAM -> "/api/v1/telegram"
         }
+    }
+
+    suspend fun fetchStatus(
+        config: WhatsAppServerConfig,
+        platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
+    ): Result<WhatsAppServerStatus> = withContext(Dispatchers.IO) {
+        runCatching {
+            val path = "${basePath(config, platform)}/status"
+            val obj = requestJson(config, "GET", path)
+            WhatsAppServerStatus(
+                sessionId = obj.optString("sessionId", config.sessionId),
+                label = obj.optString("label", platform.label),
+                state = obj.optString("state", "disconnected"),
+                phoneJid = obj.optString("phoneJid", obj.optString("phone", "")),
+                pushName = obj.optString("pushName", obj.optString("firstName", "")),
+                pairingCode = obj.optString("pairingCode", ""),
+                lastError = obj.optString("lastError", ""),
+                uptimeSec = obj.optLong("uptimeSec", 0L),
+            )
+        }
+    }
 
     suspend fun startPairing(config: WhatsAppServerConfig, phone: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val path = "/api/v1/whatsapp/sessions/${encodeSegment(config.sessionId)}/pair"
+                val path = "${basePath(config, MessagingPlatform.WHATSAPP)}/pair"
                 val body = JSONObject().put("phone", phone.trim())
                 val obj = requestJson(config, "POST", path, body)
                 obj.optString("pairingCode", "").ifBlank {
@@ -49,24 +58,50 @@ object WhatsAppApiClient {
             }
         }
 
-    suspend fun fetchChats(config: WhatsAppServerConfig, limit: Int = 15): Result<List<WhatsAppChat>> =
+    suspend fun telegramSendCode(config: WhatsAppServerConfig, phone: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val path = "/api/v1/whatsapp/sessions/${encodeSegment(config.sessionId)}/chats?limit=$limit"
-                val obj = requestJson(config, "GET", path)
-                parseChatsArray(obj.optJSONArray("chats"))
+                val body = JSONObject().put("phone", phone.trim())
+                val obj = requestJson(config, "POST", "/api/v1/telegram/auth/send-code", body)
+                obj.optString("state", "waiting_code")
             }
         }
+
+    suspend fun telegramVerifyCode(
+        config: WhatsAppServerConfig,
+        code: String,
+        password: String = "",
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("code", code.trim())
+                .put("password", password.trim())
+            val obj = requestJson(config, "POST", "/api/v1/telegram/auth/verify", body)
+            obj.optBoolean("needsPassword", false)
+        }
+    }
+
+    suspend fun fetchChats(
+        config: WhatsAppServerConfig,
+        limit: Int = 15,
+        platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
+    ): Result<List<WhatsAppChat>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val path = "${basePath(config, platform)}/chats?limit=$limit"
+            val obj = requestJson(config, "GET", path)
+            parseChatsArray(obj.optJSONArray("chats"))
+        }
+    }
 
     suspend fun fetchMessages(
         config: WhatsAppServerConfig,
         chatJid: String,
         limit: Int = 20,
+        platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
     ): Result<List<WhatsAppMessage>> = withContext(Dispatchers.IO) {
         runCatching {
-            val sessionEnc = encodeSegment(config.sessionId)
             val jidEnc = encodeSegment(chatJid)
-            val path = "/api/v1/whatsapp/sessions/$sessionEnc/chats/$jidEnc/messages?limit=$limit"
+            val path = "${basePath(config, platform)}/chats/$jidEnc/messages?limit=$limit"
             val obj = requestJson(config, "GET", path)
             val arr = obj.optJSONArray("messages") ?: JSONArray()
             buildList(arr.length()) {
@@ -94,9 +129,10 @@ object WhatsAppApiClient {
         title: String,
         subtitle: String,
         message: String,
+        platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
     ): Result<WhatsAppResolveResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val path = "/api/v1/whatsapp/sessions/${encodeSegment(config.sessionId)}/resolve"
+            val path = "${basePath(config, platform)}/resolve"
             val body = JSONObject()
                 .put("title", title)
                 .put("subtitle", subtitle)
@@ -114,9 +150,10 @@ object WhatsAppApiClient {
         chatJid: String,
         text: String,
         clientMsgId: String,
+        platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
     ): Result<WhatsAppSendResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val path = "/api/v1/whatsapp/sessions/${encodeSegment(config.sessionId)}/messages"
+            val path = "${basePath(config, platform)}/messages"
             val body = JSONObject()
                 .put("jid", chatJid)
                 .put("text", text)

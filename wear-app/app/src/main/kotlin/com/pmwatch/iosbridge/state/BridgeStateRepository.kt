@@ -102,6 +102,7 @@ object BridgeStateRepository {
             timestamp = timestamp,
             supportsDismiss = supportsDismiss,
             isWhatsApp = brand.category == AppIconCategory.WHATSAPP,
+            isTelegram = brand.category == AppIconCategory.TELEGRAM,
         )
         _uiState.update { current ->
             val filtered = current.recentNotifications.filterNot { it.uid == uid }

@@ -69,6 +69,7 @@ import com.pmwatch.iosbridge.model.ConnectionStage
 import com.pmwatch.iosbridge.model.LogEntry
 import com.pmwatch.iosbridge.model.RecentNotificationUi
 import com.pmwatch.iosbridge.model.ScannedIosDevice
+import com.pmwatch.iosbridge.whatsapp.MessagingPlatform
 import com.pmwatch.iosbridge.whatsapp.WhatsAppNotificationTarget
 import com.pmwatch.iosbridge.whatsapp.WhatsAppServerConfig
 import kotlinx.coroutines.launch
@@ -102,10 +103,13 @@ fun BridgeScreen(
 ) {
     var showLogsScreen by remember { mutableStateOf(false) }
     var whatsAppInitialRoute by remember { mutableStateOf<WhatsAppRoute?>(null) }
+    var messagingPlatform by remember { mutableStateOf(MessagingPlatform.WHATSAPP) }
 
     LaunchedEffect(uiState.pendingWhatsAppTarget) {
-        if (uiState.pendingWhatsAppTarget != null) {
+        val target = uiState.pendingWhatsAppTarget
+        if (target != null) {
             showLogsScreen = false
+            messagingPlatform = target.platform
             whatsAppInitialRoute = WhatsAppRoute.CHATS
         }
     }
@@ -120,6 +124,7 @@ fun BridgeScreen(
     val activeWhatsAppRoute = whatsAppInitialRoute
     if (activeWhatsAppRoute != null) {
         WhatsAppOverlayHost(
+            platform = messagingPlatform,
             serverConfig = uiState.serverConfig,
             initialRoute = activeWhatsAppRoute,
             pendingTarget = uiState.pendingWhatsAppTarget,
@@ -164,11 +169,27 @@ fun BridgeScreen(
             onToggleAutoStart = onToggleAutoStart,
             onRequestBatteryOptimization = onRequestBatteryOptimization,
             onMarkAllRead = onMarkAllRead,
-            onOpenWhatsApp = { whatsAppInitialRoute = WhatsAppRoute.CHATS },
-            onOpenWhatsAppSettings = { whatsAppInitialRoute = WhatsAppRoute.SERVER_SETTINGS },
+            onOpenWhatsApp = {
+                messagingPlatform = MessagingPlatform.WHATSAPP
+                whatsAppInitialRoute = WhatsAppRoute.CHATS
+            },
+            onOpenTelegram = {
+                messagingPlatform = MessagingPlatform.TELEGRAM
+                whatsAppInitialRoute = WhatsAppRoute.CHATS
+            },
+            onOpenWhatsAppSettings = {
+                messagingPlatform = MessagingPlatform.WHATSAPP
+                whatsAppInitialRoute = WhatsAppRoute.SERVER_SETTINGS
+            },
             onOpenWhatsAppNotification = { item ->
+                val targetPlatform = if (item.isTelegram) {
+                    MessagingPlatform.TELEGRAM
+                } else {
+                    MessagingPlatform.WHATSAPP
+                }
                 onOpenWhatsAppNotification(
                     WhatsAppNotificationTarget(
+                        platform = targetPlatform,
                         notificationUid = item.uid,
                         title = item.title,
                         subtitle = item.subtitle,
@@ -195,6 +216,7 @@ private fun BridgeHomeScreen(
     onRequestBatteryOptimization: () -> Unit,
     onMarkAllRead: () -> Unit,
     onOpenWhatsApp: () -> Unit,
+    onOpenTelegram: () -> Unit,
     onOpenWhatsAppSettings: () -> Unit,
     onOpenWhatsAppNotification: (RecentNotificationUi) -> Unit,
     onOpenLogs: () -> Unit,
@@ -270,6 +292,43 @@ private fun BridgeHomeScreen(
                     },
                     colors = ChipDefaults.chipColors(
                         backgroundColor = Color(0xFF143D2B),
+                        contentColor = Color.White,
+                    ),
+                )
+            }
+
+            item(key = "telegram_entry_chip") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenTelegram,
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_app_telegram),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Telegram",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = if (uiState.serverConfig.isConfigured) {
+                                "Chats e respostas rápidas"
+                            } else {
+                                "Configurar servidor"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = ChipDefaults.chipColors(
+                        backgroundColor = Color(0xFF0D2B3E),
                         contentColor = Color.White,
                     ),
                 )
@@ -616,7 +675,7 @@ private fun BridgeHomeScreen(
                 ) { item ->
                     RecentNotificationCard(
                         item = item,
-                        onClick = if (item.isWhatsApp) {
+                        onClick = if (item.isWhatsApp || item.isTelegram) {
                             { onOpenWhatsAppNotification(item) }
                         } else {
                             null

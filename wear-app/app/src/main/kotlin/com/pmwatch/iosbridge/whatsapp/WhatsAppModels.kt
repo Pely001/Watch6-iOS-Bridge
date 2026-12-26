@@ -1,7 +1,30 @@
 package com.pmwatch.iosbridge.whatsapp
 
 /**
- * Persisted connection settings for the homeserver WhatsApp REST API.
+ * Supported messaging backends hosted by the homeserver REST API.
+ */
+enum class MessagingPlatform(
+    val label: String,
+    val accentColorHex: Long,
+    val tealColorHex: Long,
+    val bubbleOutHex: Long,
+) {
+    WHATSAPP(
+        label = "WhatsApp",
+        accentColorHex = 0xFF25D366,
+        tealColorHex = 0xFF00A884,
+        bubbleOutHex = 0xFF005C4B,
+    ),
+    TELEGRAM(
+        label = "Telegram",
+        accentColorHex = 0xFF2AABEE,
+        tealColorHex = 0xFF0088CC,
+        bubbleOutHex = 0xFF1B4F72,
+    ),
+}
+
+/**
+ * Persisted connection settings for the homeserver REST API.
  */
 data class WhatsAppServerConfig(
     val baseUrl: String = DEFAULT_BASE_URL,
@@ -19,7 +42,7 @@ data class WhatsAppServerConfig(
 }
 
 /**
- * Runtime session status returned by GET /api/v1/whatsapp/status.
+ * Runtime session status returned by GET /api/v1/whatsapp/status or /api/v1/telegram/status.
  */
 data class WhatsAppServerStatus(
     val sessionId: String,
@@ -33,7 +56,7 @@ data class WhatsAppServerStatus(
 )
 
 /**
- * Summary item for a WhatsApp chat returned by GET /api/v1/whatsapp/chats.
+ * Summary item for a chat/dialog returned by GET .../chats.
  */
 data class WhatsAppChat(
     val sessionId: String,
@@ -46,7 +69,7 @@ data class WhatsAppChat(
 )
 
 /**
- * Single message returned by GET /api/v1/whatsapp/chats/{jid}/messages.
+ * Single message returned by GET .../chats/{jid}/messages.
  */
 data class WhatsAppMessage(
     val id: String,
@@ -60,7 +83,7 @@ data class WhatsAppMessage(
 )
 
 /**
- * Ranked ANCS-to-chat match returned by POST /api/v1/whatsapp/resolve.
+ * Ranked ANCS-to-chat match returned by POST .../resolve.
  */
 data class WhatsAppResolveResult(
     val match: String,
@@ -68,7 +91,7 @@ data class WhatsAppResolveResult(
 )
 
 /**
- * Acknowledgement returned by POST /api/v1/whatsapp/messages.
+ * Acknowledgement returned by POST .../messages.
  */
 data class WhatsAppSendResult(
     val id: String,
@@ -77,9 +100,10 @@ data class WhatsAppSendResult(
 )
 
 /**
- * Context carried when opening a WhatsApp notification or recent item from ANCS.
+ * Context carried when opening a WhatsApp or Telegram notification/recent item from ANCS.
  */
 data class WhatsAppNotificationTarget(
+    val platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
     val notificationUid: Int?,
     val title: String,
     val subtitle: String,

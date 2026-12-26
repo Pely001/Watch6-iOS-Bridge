@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.pmwatch.iosbridge.MainActivity
 import com.pmwatch.iosbridge.R
+import com.pmwatch.iosbridge.TelegramActivity
 import com.pmwatch.iosbridge.WhatsAppActivity
 import com.pmwatch.iosbridge.ancs.AncsConstants
 import com.pmwatch.iosbridge.ancs.AppBrandCatalog
@@ -25,6 +26,7 @@ import com.pmwatch.iosbridge.ancs.AppIconCategory
 import com.pmwatch.iosbridge.ble.AncsBridgeService
 import com.pmwatch.iosbridge.model.AncsParsedNotification
 import com.pmwatch.iosbridge.state.BridgeStateRepository
+import com.pmwatch.iosbridge.whatsapp.MessagingPlatform
 
 /**
  * Manages Wear OS notification channels and renders iOS ANCS notifications locally on the watch
@@ -161,13 +163,21 @@ object WearNotificationHelper {
             .setGroupConversation(true)
             .addMessage(bodyText, nowMs, person)
 
-        val isWhatsApp = brand.category == AppIconCategory.WHATSAPP && item.notificationUid != TEST_NOTIFICATION_ID
-        val openIntent = Intent(
-            context,
-            if (isWhatsApp) WhatsAppActivity::class.java else MainActivity::class.java,
-        ).apply {
+        val messagingPlatform = when {
+            item.notificationUid == TEST_NOTIFICATION_ID -> null
+            brand.category == AppIconCategory.WHATSAPP -> MessagingPlatform.WHATSAPP
+            brand.category == AppIconCategory.TELEGRAM -> MessagingPlatform.TELEGRAM
+            else -> null
+        }
+        val targetActivity = when (messagingPlatform) {
+            MessagingPlatform.WHATSAPP -> WhatsAppActivity::class.java
+            MessagingPlatform.TELEGRAM -> TelegramActivity::class.java
+            null -> MainActivity::class.java
+        }
+        val openIntent = Intent(context, targetActivity).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (isWhatsApp) {
+            if (messagingPlatform != null) {
+                putExtra(EXTRA_MESSAGING_PLATFORM, messagingPlatform.name)
                 putExtra(EXTRA_WHATSAPP_UID, item.notificationUid)
                 putExtra(EXTRA_WHATSAPP_TITLE, item.title)
                 putExtra(EXTRA_WHATSAPP_SUBTITLE, item.subtitle)
@@ -218,7 +228,7 @@ object WearNotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             builder.setDeleteIntent(dismissPendingIntent)
-            if (isWhatsApp) {
+            if (messagingPlatform != null) {
                 val replyPendingIntent = PendingIntent.getActivity(
                     context,
                     item.notificationUid xor 0x3C3C3C3C,
@@ -307,6 +317,7 @@ object WearNotificationHelper {
     private const val PREFS_NAME = "ancs_bridge_prefs"
     private const val KEY_WAKE_SCREEN_ON_ALERT = "wake_screen_on_alert"
 
+    const val EXTRA_MESSAGING_PLATFORM = "extra_messaging_platform"
     const val EXTRA_WHATSAPP_UID = "extra_whatsapp_uid"
     const val EXTRA_WHATSAPP_TITLE = "extra_whatsapp_title"
     const val EXTRA_WHATSAPP_SUBTITLE = "extra_whatsapp_subtitle"

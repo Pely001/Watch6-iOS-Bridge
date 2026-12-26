@@ -15,6 +15,7 @@ import (
 	"github.com/pely001/watch6-ios-bridge/server/internal/config"
 	"github.com/pely001/watch6-ios-bridge/server/internal/health"
 	"github.com/pely001/watch6-ios-bridge/server/internal/storage"
+	"github.com/pely001/watch6-ios-bridge/server/internal/telegram"
 	"github.com/pely001/watch6-ios-bridge/server/internal/whatsapp"
 )
 
@@ -42,8 +43,12 @@ func main() {
 
 	go waMgr.StartAll(ctx, cfg.DefaultPairPhone)
 
+	tgSvc := telegram.NewService(cfg.TelegramAPIID, cfg.TelegramAPIHash, cfg.DataDir, appStore)
+	tgSvc.Start(ctx)
+
 	protectedMux := http.NewServeMux()
 	whatsapp.NewHandler(waMgr, appStore).RegisterRoutes(protectedMux)
+	telegram.NewHandler(tgSvc).RegisterRoutes(protectedMux)
 	health.NewHandler().RegisterRoutes(protectedMux)
 
 	rootMux := http.NewServeMux()
@@ -79,5 +84,6 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+	tgSvc.Stop()
 	waMgr.StopAll()
 }

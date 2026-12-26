@@ -35,4 +35,11 @@ class WhatsAppClientTest {
     fun `buildRequestUrl throws on empty url`() {
         WhatsAppApiClient.buildRequestUrl("   ", "/api/v1/whatsapp/chats")
     }
+
+    @Test
+    fun `messaging platforms declare distinct labels and colors`() {
+        assertEquals("WhatsApp", MessagingPlatform.WHATSAPP.label)
+        assertEquals("Telegram", MessagingPlatform.TELEGRAM.label)
+        assertTrue(MessagingPlatform.WHATSAPP.accentColorHex != MessagingPlatform.TELEGRAM.accentColorHex)
+    }
 }

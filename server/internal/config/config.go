@@ -3,17 +3,20 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Port              string
-	DataDir           string
-	APITokens         []string
-	DefaultPairPhone  string
-	DefaultSessionID  string
-	LogLevel          string
+	Port             string
+	DataDir          string
+	APITokens        []string
+	DefaultPairPhone string
+	DefaultSessionID string
+	LogLevel         string
+	TelegramAPIID    int
+	TelegramAPIHash  string
 }
 
 // Load reads server configuration from environment variables with safe defaults.
@@ -48,6 +51,9 @@ func Load() Config {
 		logLevel = "INFO"
 	}
 
+	tgID, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("TELEGRAM_API_ID")))
+	tgHash := strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH"))
+
 	return Config{
 		Port:             port,
 		DataDir:          filepath.Clean(dataDir),
@@ -55,5 +61,7 @@ func Load() Config {
 		DefaultPairPhone: strings.TrimSpace(os.Getenv("WHATSAPP_PAIR_PHONE")),
 		DefaultSessionID: defaultSession,
 		LogLevel:         logLevel,
+		TelegramAPIID:    tgID,
+		TelegramAPIHash:  tgHash,
 	}
 }
