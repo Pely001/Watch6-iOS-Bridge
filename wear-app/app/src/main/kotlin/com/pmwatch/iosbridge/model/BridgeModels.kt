@@ -1,5 +1,8 @@
 package com.pmwatch.iosbridge.model
 
+import com.pmwatch.iosbridge.whatsapp.WhatsAppNotificationTarget
+import com.pmwatch.iosbridge.whatsapp.WhatsAppServerConfig
+
 /**
  * Current lifecycle stage of the BLE/ANCS bridge service.
  */
@@ -29,13 +32,16 @@ data class ScannedIosDevice(
  */
 data class RecentNotificationUi(
     val uid: Int,
+    val appIdentifier: String = "",
     val appName: String,
     val monogram: String,
     val accentColor: Int,
     val title: String,
+    val subtitle: String = "",
     val message: String,
     val timestamp: String,
     val supportsDismiss: Boolean = false,
+    val isWhatsApp: Boolean = false,
 )
 
 /**
@@ -65,6 +71,8 @@ data class BridgeUiState(
     val discoveredDevices: List<ScannedIosDevice> = emptyList(),
     val recentNotifications: List<RecentNotificationUi> = emptyList(),
     val logs: List<LogEntry> = emptyList(),
+    val serverConfig: WhatsAppServerConfig = WhatsAppServerConfig(),
+    val pendingWhatsAppTarget: WhatsAppNotificationTarget? = null,
 )
 
 /**

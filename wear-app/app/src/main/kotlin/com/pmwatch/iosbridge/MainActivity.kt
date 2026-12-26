@@ -12,18 +12,25 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pmwatch.iosbridge.ble.AncsBridgeService
+import com.pmwatch.iosbridge.notification.NotificationActionReceiver
 import com.pmwatch.iosbridge.notification.WearNotificationHelper
 import com.pmwatch.iosbridge.state.BridgeStateRepository
 import com.pmwatch.iosbridge.ui.BridgeScreen
 import com.pmwatch.iosbridge.ui.theme.BridgeTheme
+import com.pmwatch.iosbridge.whatsapp.ServerConfigStore
+import com.pmwatch.iosbridge.whatsapp.WhatsAppNotificationTarget
+import java.util.Locale
 
 /**
  * Wear OS entry point handling runtime BLE/Location/Notification permissions, Bluetooth enablement,
@@ -38,6 +45,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private var pendingAction: PendingAction? = null
+    private var pendingAdbSetup by mutableStateOf<Pair<String, String>?>(null)
+    private var voiceCallback: ((String) -> Unit)? = null
 
     @SuppressLint("MissingPermission", "BatteryLife")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,10 +56,27 @@ class MainActivity : ComponentActivity() {
         BridgeStateRepository.setWakeScreenOnAlert(prefs.getBoolean("wake_screen_on_alert", true))
         BridgeStateRepository.setSkipPreExistingOnConnect(prefs.getBoolean("skip_pre_existing_on_connect", true))
         BridgeStateRepository.setAutoStartOnBoot(prefs.getBoolean("auto_start_on_boot", true))
+        BridgeStateRepository.setServerConfig(ServerConfigStore.load(this))
         refreshBatteryOptimizationState()
+        handleIncomingIntent(intent)
 
         setContent {
             val uiState by BridgeStateRepository.uiState.collectAsStateWithLifecycle()
+
+            val voiceLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                val spoken = result.data
+                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                val cb = voiceCallback
+                voiceCallback = null
+                if (result.resultCode == RESULT_OK && spoken.isNotEmpty() && cb != null) {
+                    cb(spoken)
+                }
+            }
 
             val discoverableLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult(),
@@ -124,6 +150,7 @@ class MainActivity : ComponentActivity() {
             BridgeTheme {
                 BridgeScreen(
                     uiState = uiState,
+                    pendingAdbSetup = pendingAdbSetup,
                     onToggleService = {
                         if (uiState.serviceRunning) {
                             stopAncsService()
@@ -176,8 +203,84 @@ class MainActivity : ComponentActivity() {
                     onClearLogs = {
                         BridgeStateRepository.clearLogs()
                     },
+                    onSaveServerConfig = { updated ->
+                        ServerConfigStore.save(this, updated)
+                        BridgeStateRepository.setServerConfig(updated)
+                    },
+                    onAcceptAdbSetup = {
+                        val setup = pendingAdbSetup
+                        pendingAdbSetup = null
+                        if (setup != null) {
+                            val updated = uiState.serverConfig.copy(
+                                baseUrl = setup.first,
+                                bearerToken = setup.second,
+                            )
+                            ServerConfigStore.save(this, updated)
+                            BridgeStateRepository.setServerConfig(updated)
+                        }
+                    },
+                    onDismissAdbSetup = {
+                        pendingAdbSetup = null
+                    },
+                    onClearPendingWhatsAppTarget = {
+                        BridgeStateRepository.setPendingWhatsAppTarget(null)
+                    },
+                    onOpenWhatsAppNotification = { target ->
+                        BridgeStateRepository.setPendingWhatsAppTarget(target)
+                    },
+                    onDismissNotificationUid = { uid ->
+                        NotificationActionReceiver.dismissNotification(this, uid)
+                    },
+                    onRequestVoiceInput = { callback ->
+                        voiceCallback = callback
+                        val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                            )
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale("pt", "BR").toLanguageTag())
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Fale sua resposta")
+                        }
+                        runCatching {
+                            voiceLauncher.launch(speechIntent)
+                        }.onFailure {
+                            voiceCallback = null
+                            BridgeStateRepository.log("Ditado por voz indisponível neste relógio", isError = true)
+                        }
+                    },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        intent ?: return
+        val waTitle = intent.getStringExtra(WearNotificationHelper.EXTRA_WHATSAPP_TITLE)
+        if (!waTitle.isNullOrBlank()) {
+            val rawUid = intent.getIntExtra(WearNotificationHelper.EXTRA_WHATSAPP_UID, Int.MIN_VALUE)
+            BridgeStateRepository.setPendingWhatsAppTarget(
+                WhatsAppNotificationTarget(
+                    notificationUid = rawUid.takeIf { it != Int.MIN_VALUE },
+                    title = waTitle,
+                    subtitle = intent.getStringExtra(WearNotificationHelper.EXTRA_WHATSAPP_SUBTITLE).orEmpty(),
+                    message = intent.getStringExtra(WearNotificationHelper.EXTRA_WHATSAPP_MESSAGE).orEmpty(),
+                ),
+            )
+            intent.removeExtra(WearNotificationHelper.EXTRA_WHATSAPP_TITLE)
+        }
+
+        val setupUrl = intent.getStringExtra(EXTRA_SETUP_URL)?.trim().orEmpty()
+        val setupToken = intent.getStringExtra(EXTRA_SETUP_TOKEN)?.trim().orEmpty()
+        if (setupUrl.isNotEmpty() && setupToken.isNotEmpty()) {
+            pendingAdbSetup = setupUrl.trimEnd('/') to setupToken
+            intent.removeExtra(EXTRA_SETUP_URL)
+            intent.removeExtra(EXTRA_SETUP_TOKEN)
         }
     }
 
@@ -318,5 +421,10 @@ class MainActivity : ComponentActivity() {
             action = AncsBridgeService.ACTION_STOP
         }
         startService(intent)
+    }
+
+    companion object {
+        const val EXTRA_SETUP_URL = "wa_setup_url"
+        const val EXTRA_SETUP_TOKEN = "wa_setup_token"
     }
 }

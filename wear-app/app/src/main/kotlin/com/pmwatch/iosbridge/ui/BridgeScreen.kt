@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +69,8 @@ import com.pmwatch.iosbridge.model.ConnectionStage
 import com.pmwatch.iosbridge.model.LogEntry
 import com.pmwatch.iosbridge.model.RecentNotificationUi
 import com.pmwatch.iosbridge.model.ScannedIosDevice
+import com.pmwatch.iosbridge.whatsapp.WhatsAppNotificationTarget
+import com.pmwatch.iosbridge.whatsapp.WhatsAppServerConfig
 import kotlinx.coroutines.launch
 
 /**
@@ -77,6 +80,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun BridgeScreen(
     uiState: BridgeUiState,
+    pendingAdbSetup: Pair<String, String>?,
     onToggleService: () -> Unit,
     onScanIos: () -> Unit,
     onSelectDevice: (String) -> Unit,
@@ -88,10 +92,47 @@ fun BridgeScreen(
     onRequestBatteryOptimization: () -> Unit,
     onMarkAllRead: () -> Unit,
     onClearLogs: () -> Unit,
+    onSaveServerConfig: (WhatsAppServerConfig) -> Unit,
+    onAcceptAdbSetup: () -> Unit,
+    onDismissAdbSetup: () -> Unit,
+    onClearPendingWhatsAppTarget: () -> Unit,
+    onOpenWhatsAppNotification: (WhatsAppNotificationTarget) -> Unit,
+    onDismissNotificationUid: (Int) -> Unit,
+    onRequestVoiceInput: ((String) -> Unit) -> Unit,
 ) {
     var showLogsScreen by remember { mutableStateOf(false) }
+    var whatsAppInitialRoute by remember { mutableStateOf<WhatsAppRoute?>(null) }
 
-    if (showLogsScreen) {
+    LaunchedEffect(uiState.pendingWhatsAppTarget) {
+        if (uiState.pendingWhatsAppTarget != null) {
+            showLogsScreen = false
+            whatsAppInitialRoute = WhatsAppRoute.CHATS
+        }
+    }
+
+    LaunchedEffect(pendingAdbSetup) {
+        if (pendingAdbSetup != null && whatsAppInitialRoute == null) {
+            showLogsScreen = false
+            whatsAppInitialRoute = WhatsAppRoute.SERVER_SETTINGS
+        }
+    }
+
+    val activeWhatsAppRoute = whatsAppInitialRoute
+    if (activeWhatsAppRoute != null) {
+        WhatsAppOverlayHost(
+            serverConfig = uiState.serverConfig,
+            initialRoute = activeWhatsAppRoute,
+            pendingTarget = uiState.pendingWhatsAppTarget,
+            pendingAdbSetup = pendingAdbSetup,
+            onClearPendingTarget = onClearPendingWhatsAppTarget,
+            onDismissNotificationUid = onDismissNotificationUid,
+            onSaveServerConfig = onSaveServerConfig,
+            onAcceptAdbSetup = onAcceptAdbSetup,
+            onDismissAdbSetup = onDismissAdbSetup,
+            onRequestVoiceInput = onRequestVoiceInput,
+            onClose = { whatsAppInitialRoute = null },
+        )
+    } else if (showLogsScreen) {
         BackHandler { showLogsScreen = false }
         SwipeToDismissBox(
             onDismissed = { showLogsScreen = false },
@@ -123,6 +164,18 @@ fun BridgeScreen(
             onToggleAutoStart = onToggleAutoStart,
             onRequestBatteryOptimization = onRequestBatteryOptimization,
             onMarkAllRead = onMarkAllRead,
+            onOpenWhatsApp = { whatsAppInitialRoute = WhatsAppRoute.CHATS },
+            onOpenWhatsAppSettings = { whatsAppInitialRoute = WhatsAppRoute.SERVER_SETTINGS },
+            onOpenWhatsAppNotification = { item ->
+                onOpenWhatsAppNotification(
+                    WhatsAppNotificationTarget(
+                        notificationUid = item.uid,
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        message = item.message,
+                    ),
+                )
+            },
             onOpenLogs = { showLogsScreen = true },
         )
     }
@@ -141,6 +194,9 @@ private fun BridgeHomeScreen(
     onToggleAutoStart: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onMarkAllRead: () -> Unit,
+    onOpenWhatsApp: () -> Unit,
+    onOpenWhatsAppSettings: () -> Unit,
+    onOpenWhatsAppNotification: (RecentNotificationUi) -> Unit,
     onOpenLogs: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
@@ -180,6 +236,43 @@ private fun BridgeHomeScreen(
         ) {
             item(key = "hero_status") {
                 HeroStatusCard(uiState = uiState)
+            }
+
+            item(key = "whatsapp_entry_chip") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenWhatsApp,
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_app_whatsapp),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "WhatsApp",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = if (uiState.serverConfig.isConfigured) {
+                                "Chats e respostas rápidas"
+                            } else {
+                                "Configurar servidor"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = ChipDefaults.chipColors(
+                        backgroundColor = Color(0xFF143D2B),
+                        contentColor = Color.White,
+                    ),
+                )
             }
 
             if (uiState.stage != ConnectionStage.SUBSCRIBED) {
@@ -477,6 +570,33 @@ private fun BridgeHomeScreen(
                 )
             }
 
+            item(key = "whatsapp_server_chip") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenWhatsAppSettings,
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_app_whatsapp),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    label = { Text("Servidor WhatsApp", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    secondaryLabel = {
+                        Text(
+                            text = if (uiState.serverConfig.isConfigured) {
+                                uiState.serverConfig.baseUrl
+                            } else {
+                                "URL, token e pareamento"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+
             if (uiState.recentNotifications.isNotEmpty()) {
                 item(key = "section_recent") {
                     SectionHeading("Recentes (${uiState.recentNotifications.size})")
@@ -494,7 +614,14 @@ private fun BridgeHomeScreen(
                     items = uiState.recentNotifications,
                     key = { "recent_${it.uid}_${it.timestamp}" },
                 ) { item ->
-                    RecentNotificationCard(item = item)
+                    RecentNotificationCard(
+                        item = item,
+                        onClick = if (item.isWhatsApp) {
+                            { onOpenWhatsAppNotification(item) }
+                        } else {
+                            null
+                        },
+                    )
                 }
             }
 
@@ -780,13 +907,23 @@ private fun DiscoveredDeviceChip(
 }
 
 @Composable
-private fun RecentNotificationCard(item: RecentNotificationUi) {
+private fun RecentNotificationCard(
+    item: RecentNotificationUi,
+    onClick: (() -> Unit)? = null,
+) {
     val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(MaterialTheme.colors.surface)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

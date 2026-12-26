@@ -17,22 +17,29 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (intent?.action != ACTION_DISMISS_NOTIFICATION) return
         val uid = intent.getIntExtra(EXTRA_NOTIFICATION_UID, Int.MIN_VALUE)
         if (uid == Int.MIN_VALUE) return
-
-        WearNotificationHelper.cancelIosNotification(context, uid)
-        ProcessedUidStore(context).markProcessed(uid)
-        BridgeStateRepository.removeRecentNotification(uid)
-
-        if (BridgeStateRepository.uiState.value.serviceRunning) {
-            val serviceIntent = Intent(context, AncsBridgeService::class.java).apply {
-                action = AncsBridgeService.ACTION_DISMISS_NOTIFICATION
-                putExtra(AncsBridgeService.EXTRA_NOTIFICATION_UID, uid)
-            }
-            runCatching { context.startService(serviceIntent) }
-        }
+        dismissNotification(context, uid)
     }
 
     companion object {
         const val ACTION_DISMISS_NOTIFICATION = "com.pmwatch.iosbridge.notification.DISMISS"
         const val EXTRA_NOTIFICATION_UID = "extra_notification_uid"
+
+        /**
+         * Cancels the local watch notification, marks its UID processed, and requests
+         * ANCS negative-action dismissal on the paired iPhone when the BLE bridge is active.
+         */
+        fun dismissNotification(context: Context, uid: Int) {
+            WearNotificationHelper.cancelIosNotification(context, uid)
+            ProcessedUidStore(context).markProcessed(uid)
+            BridgeStateRepository.removeRecentNotification(uid)
+
+            if (BridgeStateRepository.uiState.value.serviceRunning) {
+                val serviceIntent = Intent(context, AncsBridgeService::class.java).apply {
+                    action = AncsBridgeService.ACTION_DISMISS_NOTIFICATION
+                    putExtra(AncsBridgeService.EXTRA_NOTIFICATION_UID, uid)
+                }
+                runCatching { context.startService(serviceIntent) }
+            }
+        }
     }
 }

@@ -13,3 +13,5 @@ installer/*.apk
 *.apk
 *.aab
 .DS_Store
+server/data/
+server/.env

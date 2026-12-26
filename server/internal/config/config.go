@@ -1,0 +1,59 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Config holds runtime configuration loaded from environment variables.
+type Config struct {
+	Port              string
+	DataDir           string
+	APITokens         []string
+	DefaultPairPhone  string
+	DefaultSessionID  string
+	LogLevel          string
+}
+
+// Load reads server configuration from environment variables with safe defaults.
+func Load() Config {
+	port := strings.TrimSpace(os.Getenv("PORT"))
+	if port == "" {
+		port = "8080"
+	}
+
+	dataDir := strings.TrimSpace(os.Getenv("DATA_DIR"))
+	if dataDir == "" {
+		dataDir = "/data"
+	}
+
+	var tokens []string
+	for _, raw := range strings.Split(os.Getenv("API_TOKENS"), ",") {
+		if t := strings.TrimSpace(raw); t != "" {
+			tokens = append(tokens, t)
+		}
+	}
+	if single := strings.TrimSpace(os.Getenv("API_TOKEN")); single != "" {
+		tokens = append(tokens, single)
+	}
+
+	defaultSession := strings.TrimSpace(os.Getenv("DEFAULT_SESSION_ID"))
+	if defaultSession == "" {
+		defaultSession = "default"
+	}
+
+	logLevel := strings.ToUpper(strings.TrimSpace(os.Getenv("LOG_LEVEL")))
+	if logLevel == "" {
+		logLevel = "INFO"
+	}
+
+	return Config{
+		Port:             port,
+		DataDir:          filepath.Clean(dataDir),
+		APITokens:        tokens,
+		DefaultPairPhone: strings.TrimSpace(os.Getenv("WHATSAPP_PAIR_PHONE")),
+		DefaultSessionID: defaultSession,
+		LogLevel:         logLevel,
+	}
+}

@@ -1237,8 +1237,10 @@ class AncsBridgeService : Service() {
 
         BridgeStateRepository.recordReceivedNotification(
             uid = finalNotification.notificationUid,
+            appIdentifier = finalNotification.appIdentifier,
             brand = brand,
             title = finalNotification.title,
+            subtitle = finalNotification.subtitle,
             message = summary,
             supportsDismiss = finalNotification.hasNegativeAction,
         )

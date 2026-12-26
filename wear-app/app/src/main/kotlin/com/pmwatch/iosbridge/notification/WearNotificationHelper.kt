@@ -18,8 +18,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.pmwatch.iosbridge.MainActivity
 import com.pmwatch.iosbridge.R
+import com.pmwatch.iosbridge.WhatsAppActivity
 import com.pmwatch.iosbridge.ancs.AncsConstants
 import com.pmwatch.iosbridge.ancs.AppBrandCatalog
+import com.pmwatch.iosbridge.ancs.AppIconCategory
 import com.pmwatch.iosbridge.ble.AncsBridgeService
 import com.pmwatch.iosbridge.model.AncsParsedNotification
 import com.pmwatch.iosbridge.state.BridgeStateRepository
@@ -159,8 +161,18 @@ object WearNotificationHelper {
             .setGroupConversation(true)
             .addMessage(bodyText, nowMs, person)
 
-        val openIntent = Intent(context, MainActivity::class.java).apply {
+        val isWhatsApp = brand.category == AppIconCategory.WHATSAPP && item.notificationUid != TEST_NOTIFICATION_ID
+        val openIntent = Intent(
+            context,
+            if (isWhatsApp) WhatsAppActivity::class.java else MainActivity::class.java,
+        ).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (isWhatsApp) {
+                putExtra(EXTRA_WHATSAPP_UID, item.notificationUid)
+                putExtra(EXTRA_WHATSAPP_TITLE, item.title)
+                putExtra(EXTRA_WHATSAPP_SUBTITLE, item.subtitle)
+                putExtra(EXTRA_WHATSAPP_MESSAGE, bodyText)
+            }
         }
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -206,6 +218,15 @@ object WearNotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             builder.setDeleteIntent(dismissPendingIntent)
+            if (isWhatsApp) {
+                val replyPendingIntent = PendingIntent.getActivity(
+                    context,
+                    item.notificationUid xor 0x3C3C3C3C,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(0, "Responder", replyPendingIntent)
+            }
             if (item.hasNegativeAction) {
                 builder.addAction(0, "Marcar lida", dismissPendingIntent)
             }
@@ -285,4 +306,9 @@ object WearNotificationHelper {
 
     private const val PREFS_NAME = "ancs_bridge_prefs"
     private const val KEY_WAKE_SCREEN_ON_ALERT = "wake_screen_on_alert"
+
+    const val EXTRA_WHATSAPP_UID = "extra_whatsapp_uid"
+    const val EXTRA_WHATSAPP_TITLE = "extra_whatsapp_title"
+    const val EXTRA_WHATSAPP_SUBTITLE = "extra_whatsapp_subtitle"
+    const val EXTRA_WHATSAPP_MESSAGE = "extra_whatsapp_message"
 }

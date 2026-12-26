@@ -1,11 +1,14 @@
 package com.pmwatch.iosbridge.state
 
 import com.pmwatch.iosbridge.ancs.AppBrandInfo
+import com.pmwatch.iosbridge.ancs.AppIconCategory
 import com.pmwatch.iosbridge.model.BridgeUiState
 import com.pmwatch.iosbridge.model.ConnectionStage
 import com.pmwatch.iosbridge.model.LogEntry
 import com.pmwatch.iosbridge.model.RecentNotificationUi
 import com.pmwatch.iosbridge.model.ScannedIosDevice
+import com.pmwatch.iosbridge.whatsapp.WhatsAppNotificationTarget
+import com.pmwatch.iosbridge.whatsapp.WhatsAppServerConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,21 +82,26 @@ object BridgeStateRepository {
      */
     fun recordReceivedNotification(
         uid: Int,
+        appIdentifier: String = "",
         brand: AppBrandInfo,
         title: String,
+        subtitle: String = "",
         message: String,
         supportsDismiss: Boolean = false,
     ) {
         val timestamp = shortTimeFormat.get()?.format(Date()) ?: "--:--"
         val item = RecentNotificationUi(
             uid = uid,
+            appIdentifier = appIdentifier,
             appName = brand.displayName,
             monogram = brand.monogram,
             accentColor = brand.primaryColor,
             title = title.ifBlank { brand.displayName },
+            subtitle = subtitle,
             message = message,
             timestamp = timestamp,
             supportsDismiss = supportsDismiss,
+            isWhatsApp = brand.category == AppIconCategory.WHATSAPP,
         )
         _uiState.update { current ->
             val filtered = current.recentNotifications.filterNot { it.uid == uid }
@@ -181,5 +189,19 @@ object BridgeStateRepository {
      */
     fun clearLogs() {
         _uiState.update { it.copy(logs = emptyList()) }
+    }
+
+    /**
+     * Updates the cached homeserver WhatsApp configuration.
+     */
+    fun setServerConfig(config: WhatsAppServerConfig) {
+        _uiState.update { it.copy(serverConfig = config) }
+    }
+
+    /**
+     * Requests the UI to open directly into the WhatsApp flow for an ANCS notification.
+     */
+    fun setPendingWhatsAppTarget(target: WhatsAppNotificationTarget?) {
+        _uiState.update { it.copy(pendingWhatsAppTarget = target) }
     }
 }
