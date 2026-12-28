@@ -80,6 +80,17 @@ data class WhatsAppMessage(
     val text: String,
     val timestamp: Long,
     val status: Int = 1,
+    val transcript: String = "",
+    val canTranscribe: Boolean = false,
+)
+
+/**
+ * On-demand audio transcription returned by POST .../messages/{id}/transcribe.
+ */
+data class WhatsAppTranscribeResult(
+    val id: String,
+    val transcript: String,
+    val cached: Boolean = false,
 )
 
 /**

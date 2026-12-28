@@ -13,6 +13,8 @@ services:
       WHATSAPP_PAIR_PHONE: "${WHATSAPP_PAIR_PHONE:-}"
       TELEGRAM_API_ID: "${TELEGRAM_API_ID:-}"
       TELEGRAM_API_HASH: "${TELEGRAM_API_HASH:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-flash-latest}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
       - bridge_data:/data

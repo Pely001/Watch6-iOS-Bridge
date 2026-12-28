@@ -2,24 +2,27 @@ package whatsapp
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 
+	"github.com/pely001/watch6-ios-bridge/server/internal/gemini"
 	"github.com/pely001/watch6-ios-bridge/server/internal/storage"
 )
 
 // Handler exposes WhatsApp multi-session REST endpoints under /api/v1/whatsapp.
 type Handler struct {
-	mgr      *Manager
-	appStore *storage.Store
+	mgr         *Manager
+	appStore    *storage.Store
+	transcriber *gemini.Transcriber
 }
 
-// NewHandler creates a Handler bound to the WhatsApp session manager and store.
-func NewHandler(mgr *Manager, appStore *storage.Store) *Handler {
-	return &Handler{mgr: mgr, appStore: appStore}
+// NewHandler creates a Handler bound to the WhatsApp session manager, store, and optional transcriber.
+func NewHandler(mgr *Manager, appStore *storage.Store, transcriber *gemini.Transcriber) *Handler {
+	return &Handler{mgr: mgr, appStore: appStore, transcriber: transcriber}
 }
 
 // RegisterRoutes registers both default-session convenience routes and explicit multi-session routes.
@@ -32,6 +35,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/whatsapp/sessions/{sessionId}/chats/{jid}/messages", h.handleListMessages)
 	mux.HandleFunc("POST /api/v1/whatsapp/sessions/{sessionId}/resolve", h.handleResolve)
 	mux.HandleFunc("POST /api/v1/whatsapp/sessions/{sessionId}/messages", h.handleSendMessage)
+	mux.HandleFunc("POST /api/v1/whatsapp/sessions/{sessionId}/messages/{messageId}/transcribe", h.handleTranscribeMessage)
 
 	// Default-session aliases (also accept ?session=<id>)
 	mux.HandleFunc("GET /api/v1/whatsapp/status", h.handleStatus)
@@ -40,6 +44,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/whatsapp/chats/{jid}/messages", h.handleListMessages)
 	mux.HandleFunc("POST /api/v1/whatsapp/resolve", h.handleResolve)
 	mux.HandleFunc("POST /api/v1/whatsapp/messages", h.handleSendMessage)
+	mux.HandleFunc("POST /api/v1/whatsapp/messages/{messageId}/transcribe", h.handleTranscribeMessage)
 }
 
 func (h *Handler) resolveSessionID(r *http.Request) string {
@@ -226,6 +231,56 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		"timestamp": ts,
 		"duplicate": duplicate,
 	})
+}
+
+func (h *Handler) handleTranscribeMessage(w http.ResponseWriter, r *http.Request) {
+	sessionID := h.resolveSessionID(r)
+	sess, err := h.mgr.GetSession(sessionID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	rawID := r.PathValue("messageId")
+	if unescaped, unescErr := url.PathUnescape(rawID); unescErr == nil {
+		rawID = unescaped
+	}
+	messageID := strings.TrimSpace(rawID)
+	if messageID == "" {
+		writeErr(w, http.StatusBadRequest, "messageId obrigatorio")
+		return
+	}
+
+	transcript, cached, err := sess.TranscribeAudioMessage(r.Context(), messageID, h.transcriber)
+	if err != nil {
+		log.Printf("[wa:%s] transcribe msg=%s error: %v", sessionID, messageID, err)
+		writeErr(w, transcriptionErrorStatus(err), err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"sessionId":  sessionID,
+		"id":         messageID,
+		"transcript": transcript,
+		"cached":     cached,
+	})
+}
+
+func transcriptionErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrMessageNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrMessageNotAudio):
+		return http.StatusBadRequest
+	case errors.Is(err, ErrAudioMetaMissing):
+		return http.StatusUnprocessableEntity
+	case errors.Is(err, gemini.ErrAudioTooLarge):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, gemini.ErrNotConfigured), errors.Is(err, ErrSessionNotConnected):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusBadGateway
+	}
 }
 
 func parseLimit(raw string, fallback int) int {

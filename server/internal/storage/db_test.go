@@ -85,4 +85,52 @@ func TestStoreChatsMessagesAndIdempotency(t *testing.T) {
 	if err != nil || !found || msgID != "wa-msg-99" || ts != 210 {
 		t.Fatalf("unexpected idempotency lookup: id=%s ts=%d found=%v err=%v", msgID, ts, found, err)
 	}
+
+	if err := store.SaveMessage(ctx, MessageRecord{
+		SessionID: "default",
+		ID:        "aud-1",
+		ChatJID:   "5511888882222@s.whatsapp.net",
+		MsgType:   "audio",
+		Body:      "[Áudio 0:12]",
+		Timestamp: 250,
+		MediaMeta: "base64-proto-meta",
+	}); err != nil {
+		t.Fatalf("save aud-1: %v", err)
+	}
+
+	if err := store.UpdateMessageTranscript(ctx, "default", "aud-1", "Chego em 10 minutos"); err != nil {
+		t.Fatalf("update transcript: %v", err)
+	}
+
+	// Re-upserting message (e.g. history resync) must preserve media_meta and transcript.
+	if err := store.SaveMessage(ctx, MessageRecord{
+		SessionID: "default",
+		ID:        "aud-1",
+		ChatJID:   "5511888882222@s.whatsapp.net",
+		MsgType:   "audio",
+		Body:      "[Áudio 0:12]",
+		Timestamp: 250,
+	}); err != nil {
+		t.Fatalf("re-save aud-1: %v", err)
+	}
+
+	rec, ok, err := store.GetMessageForTranscription(ctx, "default", "aud-1")
+	if err != nil || !ok {
+		t.Fatalf("get aud-1: ok=%v err=%v", ok, err)
+	}
+	if rec.MediaMeta != "base64-proto-meta" || rec.Transcript != "Chego em 10 minutos" || !rec.CanTranscribe {
+		t.Fatalf("unexpected audio record state: %+v", rec)
+	}
+
+	if err := store.SaveTranscript(ctx, "tg:u:123", "42", "Áudio do Telegram transcrito"); err != nil {
+		t.Fatalf("save generic transcript: %v", err)
+	}
+	txt, found, err := store.GetTranscript(ctx, "tg:u:123", "42")
+	if err != nil || !found || txt != "Áudio do Telegram transcrito" {
+		t.Fatalf("unexpected generic transcript: txt=%q found=%v err=%v", txt, found, err)
+	}
+	batch, err := store.ListTranscripts(ctx, "tg:u:123", []string{"42", "99"})
+	if err != nil || len(batch) != 1 || batch["42"] != "Áudio do Telegram transcrito" {
+		t.Fatalf("unexpected batch transcripts: %+v err=%v", batch, err)
+	}
 }

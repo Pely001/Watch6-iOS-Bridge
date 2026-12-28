@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,8 +15,10 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
 	"github.com/pely001/watch6-ios-bridge/server/internal/chatmatch"
+	"github.com/pely001/watch6-ios-bridge/server/internal/gemini"
 	"github.com/pely001/watch6-ios-bridge/server/internal/storage"
 )
 
@@ -67,6 +70,24 @@ type Service struct {
 	peers         map[string]cachedPeer
 
 	cancel context.CancelFunc
+
+	transcribeMu       sync.Mutex
+	transcribeInFlight map[string]*transcribeCall
+}
+
+var (
+	// ErrMessageNotFound indicates the target Telegram message was not found.
+	ErrMessageNotFound = errors.New("mensagem nao encontrada no Telegram")
+	// ErrMessageNotAudio indicates transcription was requested for a non-audio Telegram message.
+	ErrMessageNotAudio = errors.New("mensagem nao e um audio")
+	// ErrNotConnected indicates Telegram session is not connected or not configured.
+	ErrNotConnected = errors.New("sessao Telegram nao esta conectada")
+)
+
+type transcribeCall struct {
+	done       chan struct{}
+	transcript string
+	err        error
 }
 
 // NewService creates a Telegram Service. If apiID/apiHash are unset, it stays in not_configured state.
@@ -76,12 +97,13 @@ func NewService(apiID int, apiHash, dataDir string, appStore *storage.Store) *Se
 		initialState = StateNotConfigured
 	}
 	return &Service{
-		apiID:    apiID,
-		apiHash:  strings.TrimSpace(apiHash),
-		dataDir:  dataDir,
-		appStore: appStore,
-		state:    initialState,
-		peers:    make(map[string]cachedPeer),
+		apiID:              apiID,
+		apiHash:            strings.TrimSpace(apiHash),
+		dataDir:            dataDir,
+		appStore:           appStore,
+		state:              initialState,
+		peers:              make(map[string]cachedPeer),
+		transcribeInFlight: make(map[string]*transcribeCall),
 	}
 }
 
@@ -413,13 +435,14 @@ func (s *Service) ListMessages(ctx context.Context, chatID string, limit int) ([
 	_, channelMap := buildChatMaps(chats)
 
 	out := make([]storage.MessageRecord, 0, len(rawMsgs))
+	audioIDs := make([]string, 0)
 	// Telegram returns newest-first; iterate backwards to emit oldest-to-newest.
 	for i := len(rawMsgs) - 1; i >= 0; i-- {
 		m, ok := rawMsgs[i].(*tg.Message)
 		if !ok {
 			continue
 		}
-		msgType, body := extractTGMessageContent(m)
+		msgType, body, canTranscribe := extractTGMessageDetails(m)
 		if body == "" {
 			continue
 		}
@@ -444,17 +467,33 @@ func (s *Service) ListMessages(ctx context.Context, chatID string, limit int) ([
 			status = 3
 		}
 
+		msgIDStr := strconv.Itoa(m.ID)
+		if canTranscribe {
+			audioIDs = append(audioIDs, msgIDStr)
+		}
+
 		out = append(out, storage.MessageRecord{
-			SessionID:  "default",
-			ID:         strconv.Itoa(m.ID),
-			ChatJID:    chatID,
-			SenderName: senderName,
-			FromMe:     m.Out,
-			MsgType:    msgType,
-			Body:       body,
-			Timestamp:  int64(m.Date),
-			Status:     status,
+			SessionID:     "default",
+			ID:            msgIDStr,
+			ChatJID:       chatID,
+			SenderName:    senderName,
+			FromMe:        m.Out,
+			MsgType:       msgType,
+			Body:          body,
+			Timestamp:     int64(m.Date),
+			Status:        status,
+			CanTranscribe: canTranscribe,
 		})
+	}
+
+	if len(audioIDs) > 0 && s.appStore != nil {
+		if cached, err := s.appStore.ListTranscripts(ctx, tgTranscriptScope(chatID), audioIDs); err == nil && len(cached) > 0 {
+			for i := range out {
+				if t, ok := cached[out[i].ID]; ok {
+					out[i].Transcript = t
+				}
+			}
+		}
 	}
 	return out, nil
 }
@@ -554,18 +593,214 @@ func (s *Service) resolveCachedPeer(ctx context.Context, chatID string) (cachedP
 }
 
 func (s *Service) requireAuthorizedAPI() (*tg.Client, error) {
+	_, api, err := s.requireAuthorizedClientAndAPI()
+	return api, err
+}
+
+func (s *Service) requireAuthorizedClientAndAPI() (*telegram.Client, *tg.Client, error) {
 	s.mu.RLock()
 	state := s.state
+	client := s.client
 	api := s.api
 	s.mu.RUnlock()
 
 	if state == StateNotConfigured {
-		return nil, fmt.Errorf("TELEGRAM_API_ID e TELEGRAM_API_HASH nao configurados no servidor")
+		return nil, nil, fmt.Errorf("%w: TELEGRAM_API_ID e TELEGRAM_API_HASH nao configurados no servidor", ErrNotConnected)
 	}
-	if state != StateConnected || api == nil {
-		return nil, fmt.Errorf("sessao Telegram nao esta conectada (estado: %s)", state)
+	if state != StateConnected || api == nil || client == nil {
+		return nil, nil, fmt.Errorf("%w (estado: %s)", ErrNotConnected, state)
 	}
-	return api, nil
+	return client, api, nil
+}
+
+// TranscribeMessage downloads a Telegram voice/audio document on demand, transcribes it via Gemini, and caches the result.
+func (s *Service) TranscribeMessage(ctx context.Context, chatID, messageID string, transcriber *gemini.Transcriber) (string, bool, error) {
+	cleanID := strings.TrimSpace(messageID)
+	msgNumID, err := strconv.Atoi(cleanID)
+	if err != nil || msgNumID <= 0 {
+		return "", false, ErrMessageNotFound
+	}
+	cleanChatID := strings.TrimSpace(chatID)
+	scope := tgTranscriptScope(cleanChatID)
+
+	if s.appStore != nil {
+		if cachedText, found, cacheErr := s.appStore.GetTranscript(ctx, scope, cleanID); cacheErr == nil && found {
+			return cachedText, true, nil
+		}
+	}
+
+	if transcriber == nil || !transcriber.Configured() {
+		return "", false, gemini.ErrNotConfigured
+	}
+
+	inFlightKey := scope + ":" + cleanID
+	s.transcribeMu.Lock()
+	if call, active := s.transcribeInFlight[inFlightKey]; active {
+		s.transcribeMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return "", false, call.err
+			}
+			return call.transcript, true, nil
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		}
+	}
+	call := &transcribeCall{done: make(chan struct{})}
+	s.transcribeInFlight[inFlightKey] = call
+	s.transcribeMu.Unlock()
+
+	go func() {
+		defer func() {
+			close(call.done)
+			s.transcribeMu.Lock()
+			delete(s.transcribeInFlight, inFlightKey)
+			s.transcribeMu.Unlock()
+		}()
+
+		workCtx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		defer cancel()
+
+		transcript, workErr := s.runAudioTranscription(workCtx, cleanChatID, msgNumID, cleanID, scope, transcriber)
+		call.transcript = transcript
+		call.err = workErr
+	}()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return "", false, call.err
+		}
+		return call.transcript, false, nil
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *Service) runAudioTranscription(
+	ctx context.Context,
+	chatID string,
+	msgNumID int,
+	msgIDStr string,
+	scope string,
+	transcriber *gemini.Transcriber,
+) (string, error) {
+	client, api, err := s.requireAuthorizedClientAndAPI()
+	if err != nil {
+		return "", err
+	}
+
+	msg, err := s.fetchSingleMessage(ctx, api, chatID, msgNumID)
+	if err != nil {
+		return "", err
+	}
+
+	doc, mimeType, isAudio := extractTGAudioDocument(msg)
+	if !isAudio || doc == nil {
+		return "", ErrMessageNotAudio
+	}
+	if doc.GetSize() > gemini.MaxAudioBytes {
+		return "", gemini.ErrAudioTooLarge
+	}
+
+	loc := doc.AsInputDocumentFileLocation("")
+	buf := &limitedBuffer{max: gemini.MaxAudioBytes}
+	if _, dlErr := downloader.NewDownloader().Download(api, loc).WithSize(doc.GetSize()).Stream(ctx, buf); dlErr != nil {
+		if errors.Is(dlErr, gemini.ErrAudioTooLarge) {
+			return "", gemini.ErrAudioTooLarge
+		}
+		if doc.GetDCID() > 0 && strings.Contains(dlErr.Error(), "FILE_MIGRATE") {
+			dcInvoker, dcErr := client.DC(ctx, doc.GetDCID(), 1)
+			if dcErr != nil {
+				return "", fmt.Errorf("conectar dc %d do telegram: %w", doc.GetDCID(), dcErr)
+			}
+			defer func() { _ = dcInvoker.Close() }()
+			buf.buf.Reset()
+			if _, retryErr := downloader.NewDownloader().Download(tg.NewClient(dcInvoker), loc).WithSize(doc.GetSize()).Stream(ctx, buf); retryErr != nil {
+				if errors.Is(retryErr, gemini.ErrAudioTooLarge) {
+					return "", gemini.ErrAudioTooLarge
+				}
+				return "", fmt.Errorf("baixar audio do telegram: %w", retryErr)
+			}
+		} else {
+			return "", fmt.Errorf("baixar audio do telegram: %w", dlErr)
+		}
+	}
+
+	transcript, err := transcriber.TranscribeAudio(ctx, buf.buf.Bytes(), mimeType)
+	if err != nil {
+		return "", err
+	}
+	if s.appStore != nil {
+		if err := s.appStore.SaveTranscript(ctx, scope, msgIDStr, transcript); err != nil {
+			log.Printf("[tg] failed to persist transcript scope=%s msg=%s: %v", scope, msgIDStr, err)
+		}
+	}
+	return transcript, nil
+}
+
+func (s *Service) fetchSingleMessage(ctx context.Context, api *tg.Client, chatID string, msgNumID int) (*tg.Message, error) {
+	var resp tg.MessagesMessagesClass
+	var err error
+	if strings.HasPrefix(chatID, "ch:") {
+		peer, peerErr := s.resolveCachedPeer(ctx, chatID)
+		if peerErr != nil {
+			return nil, peerErr
+		}
+		chPeer, ok := peer.inputPeer.(*tg.InputPeerChannel)
+		if !ok {
+			return nil, ErrMessageNotFound
+		}
+		resp, err = api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+			Channel: &tg.InputChannel{
+				ChannelID:  chPeer.ChannelID,
+				AccessHash: chPeer.AccessHash,
+			},
+			ID: []tg.InputMessageClass{&tg.InputMessageID{ID: msgNumID}},
+		})
+	} else {
+		resp, err = api.MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgNumID}})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("buscar mensagem no telegram: %w", err)
+	}
+
+	var msgs []tg.MessageClass
+	switch h := resp.(type) {
+	case *tg.MessagesMessages:
+		msgs = h.Messages
+	case *tg.MessagesMessagesSlice:
+		msgs = h.Messages
+	case *tg.MessagesChannelMessages:
+		msgs = h.Messages
+	}
+	for _, mc := range msgs {
+		if m, ok := mc.(*tg.Message); ok && m.ID == msgNumID {
+			return m, nil
+		}
+	}
+	return nil, ErrMessageNotFound
+}
+
+func tgTranscriptScope(chatID string) string {
+	clean := strings.TrimSpace(chatID)
+	if clean == "" {
+		return "tg:default"
+	}
+	return "tg:" + clean
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buf.Len()+len(p) > l.max {
+		return 0, gemini.ErrAudioTooLarge
+	}
+	return l.buf.Write(p)
 }
 
 func (s *Service) markAuthorized(ctx context.Context, client *telegram.Client) {
@@ -671,16 +906,29 @@ func formatUserName(u *tg.User) string {
 }
 
 func extractTGMessageContent(m *tg.Message) (string, string) {
+	msgType, body, _ := extractTGMessageDetails(m)
+	return msgType, body
+}
+
+func extractTGMessageDetails(m *tg.Message) (string, string, bool) {
 	if m == nil {
-		return "", ""
+		return "", "", false
 	}
 	txt := strings.TrimSpace(m.Message)
 	if m.Media == nil {
 		if txt == "" {
-			return "", ""
+			return "", "", false
 		}
-		return "text", txt
+		return "text", txt, false
 	}
+	if doc, _, isAudio := extractTGAudioDocument(m); isAudio {
+		tag := formatTGAudioTag(doc)
+		if txt != "" {
+			return "audio", tag + " " + txt, doc != nil && doc.GetID() != 0
+		}
+		return "audio", tag, doc != nil && doc.GetID() != 0
+	}
+
 	var tag string
 	switch m.Media.(type) {
 	case *tg.MessageMediaPhoto:
@@ -697,7 +945,48 @@ func extractTGMessageContent(m *tg.Message) (string, string) {
 		tag = "[Mídia]"
 	}
 	if txt != "" {
-		return "media", tag + " " + txt
+		return "media", tag + " " + txt, false
 	}
-	return "media", tag
+	return "media", tag, false
+}
+
+func extractTGAudioDocument(m *tg.Message) (*tg.Document, string, bool) {
+	if m == nil {
+		return nil, "", false
+	}
+	mediaDoc, ok := m.Media.(*tg.MessageMediaDocument)
+	if !ok || mediaDoc.Document == nil {
+		return nil, "", false
+	}
+	doc, ok := mediaDoc.Document.(*tg.Document)
+	if !ok || doc == nil {
+		return nil, "", false
+	}
+	for _, attr := range doc.GetAttributes() {
+		if _, isAud := attr.(*tg.DocumentAttributeAudio); isAud {
+			mime := strings.TrimSpace(doc.GetMimeType())
+			if mime == "" {
+				mime = "audio/ogg"
+			}
+			return doc, mime, true
+		}
+	}
+	mime := strings.TrimSpace(doc.GetMimeType())
+	if strings.HasPrefix(strings.ToLower(mime), "audio/") {
+		return doc, mime, true
+	}
+	return nil, "", false
+}
+
+func formatTGAudioTag(doc *tg.Document) string {
+	if doc == nil {
+		return "[Áudio]"
+	}
+	for _, attr := range doc.GetAttributes() {
+		if aud, ok := attr.(*tg.DocumentAttributeAudio); ok && aud.GetDuration() > 0 {
+			sec := aud.GetDuration()
+			return fmt.Sprintf("[Áudio %d:%02d]", sec/60, sec%60)
+		}
+	}
+	return "[Áudio]"
 }

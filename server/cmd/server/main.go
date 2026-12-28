@@ -13,6 +13,7 @@ import (
 
 	"github.com/pely001/watch6-ios-bridge/server/internal/auth"
 	"github.com/pely001/watch6-ios-bridge/server/internal/config"
+	"github.com/pely001/watch6-ios-bridge/server/internal/gemini"
 	"github.com/pely001/watch6-ios-bridge/server/internal/health"
 	"github.com/pely001/watch6-ios-bridge/server/internal/storage"
 	"github.com/pely001/watch6-ios-bridge/server/internal/telegram"
@@ -46,9 +47,14 @@ func main() {
 	tgSvc := telegram.NewService(cfg.TelegramAPIID, cfg.TelegramAPIHash, cfg.DataDir, appStore)
 	tgSvc.Start(ctx)
 
+	transcriber := gemini.NewTranscriber(cfg.GeminiAPIKey, cfg.GeminiModel)
+	if !transcriber.Configured() {
+		log.Println("[info] GEMINI_API_KEY nao configurada; transcricao de audio sob demanda desabilitada ate configurar.")
+	}
+
 	protectedMux := http.NewServeMux()
-	whatsapp.NewHandler(waMgr, appStore).RegisterRoutes(protectedMux)
-	telegram.NewHandler(tgSvc).RegisterRoutes(protectedMux)
+	whatsapp.NewHandler(waMgr, appStore, transcriber).RegisterRoutes(protectedMux)
+	telegram.NewHandler(tgSvc, transcriber).RegisterRoutes(protectedMux)
 	health.NewHandler().RegisterRoutes(protectedMux)
 
 	rootMux := http.NewServeMux()
@@ -67,7 +73,7 @@ func main() {
 		Handler:           rootMux,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       20 * time.Second,
-		WriteTimeout:      25 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

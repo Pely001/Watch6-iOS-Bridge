@@ -17,6 +17,8 @@ type Config struct {
 	LogLevel         string
 	TelegramAPIID    int
 	TelegramAPIHash  string
+	GeminiAPIKey     string
+	GeminiModel      string
 }
 
 // Load reads server configuration from environment variables with safe defaults.
@@ -53,6 +55,8 @@ func Load() Config {
 
 	tgID, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("TELEGRAM_API_ID")))
 	tgHash := strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH"))
+	geminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	geminiModel := strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
 
 	return Config{
 		Port:             port,
@@ -63,5 +67,7 @@ func Load() Config {
 		LogLevel:         logLevel,
 		TelegramAPIID:    tgID,
 		TelegramAPIHash:  tgHash,
+		GeminiAPIKey:     geminiKey,
+		GeminiModel:      geminiModel,
 	}
 }

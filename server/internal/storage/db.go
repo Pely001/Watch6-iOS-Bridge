@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -45,10 +46,13 @@ type MessageRecord struct {
 	SenderJID  string `json:"senderJid"`
 	SenderName string `json:"senderName"`
 	FromMe     bool   `json:"fromMe"`
-	MsgType    string `json:"type"`
-	Body       string `json:"text"`
-	Timestamp  int64  `json:"timestamp"`
-	Status     int    `json:"status"`
+	MsgType       string `json:"type"`
+	Body          string `json:"text"`
+	Timestamp     int64  `json:"timestamp"`
+	Status        int    `json:"status"`
+	Transcript    string `json:"transcript,omitempty"`
+	CanTranscribe bool   `json:"canTranscribe,omitempty"`
+	MediaMeta     string `json:"-"`
 }
 
 // Open initializes the SQLite database in dataDir and applies schema migrations.
@@ -111,6 +115,8 @@ CREATE TABLE IF NOT EXISTS messages (
 	body TEXT NOT NULL DEFAULT '',
 	timestamp INTEGER NOT NULL,
 	status INTEGER NOT NULL DEFAULT 1,
+	media_meta TEXT NOT NULL DEFAULT '',
+	transcript TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (session_id, id)
 );
 
@@ -123,12 +129,22 @@ CREATE TABLE IF NOT EXISTS idempotency (
 	timestamp INTEGER NOT NULL,
 	PRIMARY KEY (session_id, client_msg_id)
 );
+
+CREATE TABLE IF NOT EXISTS transcript_cache (
+	scope TEXT NOT NULL,
+	message_id TEXT NOT NULL,
+	transcript TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (scope, message_id)
+);
 `
 	if _, err := s.DB.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("migrate sqlite schema: %w", err)
 	}
-	// Backfill status column on databases created before receipt tracking.
+	// Backfill columns on databases created by earlier versions.
 	_, _ = s.DB.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN status INTEGER NOT NULL DEFAULT 1`)
+	_, _ = s.DB.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN media_meta TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.DB.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN transcript TEXT NOT NULL DEFAULT ''`)
 	// Remove empty non-group contact rows inserted by earlier directory sync.
 	_, _ = s.DB.ExecContext(ctx, `DELETE FROM chats WHERE is_group = 0 AND last_timestamp = 0 AND last_message_preview = ''`)
 	return nil
@@ -305,12 +321,14 @@ func (s *Store) SaveMessage(ctx context.Context, msg MessageRecord) error {
 	}
 	_, err := s.DB.ExecContext(
 		ctx,
-		`INSERT INTO messages (session_id, id, chat_jid, sender_jid, sender_name, from_me, msg_type, body, timestamp, status)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO messages (session_id, id, chat_jid, sender_jid, sender_name, from_me, msg_type, body, timestamp, status, media_meta, transcript)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(session_id, id) DO UPDATE SET
 		   sender_name = CASE WHEN excluded.sender_name != '' THEN excluded.sender_name ELSE messages.sender_name END,
 		   body = CASE WHEN excluded.body != '' THEN excluded.body ELSE messages.body END,
-		   status = MAX(messages.status, excluded.status)`,
+		   status = MAX(messages.status, excluded.status),
+		   media_meta = CASE WHEN excluded.media_meta != '' THEN excluded.media_meta ELSE messages.media_meta END,
+		   transcript = CASE WHEN excluded.transcript != '' THEN excluded.transcript ELSE messages.transcript END`,
 		msg.SessionID,
 		msg.ID,
 		msg.ChatJID,
@@ -321,6 +339,8 @@ func (s *Store) SaveMessage(ctx context.Context, msg MessageRecord) error {
 		msg.Body,
 		msg.Timestamp,
 		status,
+		msg.MediaMeta,
+		msg.Transcript,
 	)
 	return err
 }
@@ -386,9 +406,9 @@ func (s *Store) ListMessages(ctx context.Context, sessionID, chatJID string, lim
 
 	rows, err := s.DB.QueryContext(
 		ctx,
-		`SELECT session_id, id, chat_jid, sender_jid, sender_name, from_me, msg_type, body, timestamp, status
+		`SELECT session_id, id, chat_jid, sender_jid, sender_name, from_me, msg_type, body, timestamp, status, media_meta, transcript
 		 FROM (
-			SELECT session_id, id, chat_jid, sender_jid, sender_name, from_me, msg_type, body, timestamp, status
+			SELECT session_id, id, chat_jid, sender_jid, sender_name, from_me, msg_type, body, timestamp, status, media_meta, transcript
 			FROM messages
 			WHERE session_id = ? AND chat_jid = ?
 			ORDER BY timestamp DESC
@@ -408,6 +428,7 @@ func (s *Store) ListMessages(ctx context.Context, sessionID, chatJID string, lim
 	for rows.Next() {
 		var m MessageRecord
 		var fromMeInt int
+		var mediaMeta string
 		if err := rows.Scan(
 			&m.SessionID,
 			&m.ID,
@@ -419,13 +440,144 @@ func (s *Store) ListMessages(ctx context.Context, sessionID, chatJID string, lim
 			&m.Body,
 			&m.Timestamp,
 			&m.Status,
+			&mediaMeta,
+			&m.Transcript,
 		); err != nil {
 			return nil, err
 		}
 		m.FromMe = fromMeInt == 1
+		m.CanTranscribe = m.MsgType == "audio" && mediaMeta != ""
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// GetMessageForTranscription returns a stored message including its internal media descriptor and cached transcript.
+func (s *Store) GetMessageForTranscription(ctx context.Context, sessionID, messageID string) (MessageRecord, bool, error) {
+	var m MessageRecord
+	var fromMeInt int
+	err := s.DB.QueryRowContext(
+		ctx,
+		`SELECT session_id, id, chat_jid, sender_jid, sender_name, from_me, msg_type, body, timestamp, status, media_meta, transcript
+		 FROM messages
+		 WHERE session_id = ? AND id = ?`,
+		sessionID,
+		messageID,
+	).Scan(
+		&m.SessionID,
+		&m.ID,
+		&m.ChatJID,
+		&m.SenderJID,
+		&m.SenderName,
+		&fromMeInt,
+		&m.MsgType,
+		&m.Body,
+		&m.Timestamp,
+		&m.Status,
+		&m.MediaMeta,
+		&m.Transcript,
+	)
+	if err == sql.ErrNoRows {
+		return MessageRecord{}, false, nil
+	}
+	if err != nil {
+		return MessageRecord{}, false, err
+	}
+	m.FromMe = fromMeInt == 1
+	m.CanTranscribe = m.MsgType == "audio" && m.MediaMeta != ""
+	return m, true, nil
+}
+
+// UpdateMessageTranscript stores the cached transcription text for a message.
+func (s *Store) UpdateMessageTranscript(ctx context.Context, sessionID, messageID, transcript string) error {
+	_, err := s.DB.ExecContext(
+		ctx,
+		`UPDATE messages SET transcript = ? WHERE session_id = ? AND id = ?`,
+		transcript,
+		sessionID,
+		messageID,
+	)
+	return err
+}
+
+// GetTranscript returns a cached audio transcript for a generic scope/message pair (e.g. Telegram chats).
+func (s *Store) GetTranscript(ctx context.Context, scope, messageID string) (string, bool, error) {
+	if scope == "" || messageID == "" {
+		return "", false, nil
+	}
+	var transcript string
+	err := s.DB.QueryRowContext(
+		ctx,
+		`SELECT transcript FROM transcript_cache WHERE scope = ? AND message_id = ?`,
+		scope,
+		messageID,
+	).Scan(&transcript)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return transcript, transcript != "", nil
+}
+
+// ListTranscripts returns cached transcripts indexed by message ID for the given scope and IDs.
+func (s *Store) ListTranscripts(ctx context.Context, scope string, messageIDs []string) (map[string]string, error) {
+	out := make(map[string]string)
+	if scope == "" || len(messageIDs) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, 0, len(messageIDs))
+	args := make([]interface{}, 0, len(messageIDs)+1)
+	args = append(args, scope)
+	for _, id := range messageIDs {
+		if id == "" {
+			continue
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	if len(placeholders) == 0 {
+		return out, nil
+	}
+
+	query := `SELECT message_id, transcript FROM transcript_cache WHERE scope = ? AND message_id IN (` + strings.Join(placeholders, ",") + `)`
+	rows, err := s.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, transcript string
+		if err := rows.Scan(&id, &transcript); err != nil {
+			return nil, err
+		}
+		if transcript != "" {
+			out[id] = transcript
+		}
+	}
+	return out, rows.Err()
+}
+
+// SaveTranscript upserts a cached audio transcript for a generic scope/message pair.
+func (s *Store) SaveTranscript(ctx context.Context, scope, messageID, transcript string) error {
+	if scope == "" || messageID == "" || transcript == "" {
+		return nil
+	}
+	_, err := s.DB.ExecContext(
+		ctx,
+		`INSERT INTO transcript_cache (scope, message_id, transcript, updated_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(scope, message_id) DO UPDATE SET
+		   transcript = excluded.transcript,
+		   updated_at = excluded.updated_at`,
+		scope,
+		messageID,
+		transcript,
+		time.Now().Unix(),
+	)
+	return err
 }
 
 // LookupIdempotency checks whether a clientMsgId was already processed.

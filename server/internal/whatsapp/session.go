@@ -2,12 +2,15 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/pely001/watch6-ios-bridge/server/internal/gemini"
 	"github.com/pely001/watch6-ios-bridge/server/internal/storage"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -59,6 +62,26 @@ type Session struct {
 	lastError   string
 	connectedAt time.Time
 	qrReady     chan struct{}
+
+	transcribeMu       sync.Mutex
+	transcribeInFlight map[string]*transcribeCall
+}
+
+var (
+	// ErrMessageNotFound indicates the target message is not in the local cache.
+	ErrMessageNotFound = errors.New("mensagem nao encontrada")
+	// ErrMessageNotAudio indicates transcription was requested for a non-audio message.
+	ErrMessageNotAudio = errors.New("mensagem nao e um audio")
+	// ErrAudioMetaMissing indicates the audio lacks WhatsApp media descriptors (e.g. synced before upgrade).
+	ErrAudioMetaMissing = errors.New("audio sem metadados para download")
+	// ErrSessionNotConnected indicates WhatsApp is offline and cannot fetch remote audio.
+	ErrSessionNotConnected = errors.New("sessao WhatsApp desconectada")
+)
+
+type transcribeCall struct {
+	done       chan struct{}
+	transcript string
+	err        error
 }
 
 func newSession(
@@ -69,13 +92,14 @@ func newSession(
 	logLevel string,
 ) (*Session, error) {
 	s := &Session{
-		id:        rec.SessionID,
-		label:     rec.Label,
-		appStore:  appStore,
-		waStore:   waStore,
-		logLevel:  logLevel,
-		createdAt: time.Now(),
-		state:     StateDisconnected,
+		id:                 rec.SessionID,
+		label:              rec.Label,
+		appStore:           appStore,
+		waStore:            waStore,
+		logLevel:           logLevel,
+		createdAt:          time.Now(),
+		state:              StateDisconnected,
+		transcribeInFlight: make(map[string]*transcribeCall),
 	}
 
 	var dev *store.Device
@@ -391,7 +415,7 @@ func (s *Session) handleEvent(rawEvt interface{}) {
 		if evt.Info.Chat.String() == "status@broadcast" || evt.Info.Chat.Server == types.NewsletterServer {
 			return
 		}
-		msgType, body := extractMessageContent(evt.Message)
+		msgType, body, mediaMeta := extractMessageDetails(evt.Message)
 		if body == "" {
 			return
 		}
@@ -423,6 +447,7 @@ func (s *Session) handleEvent(rawEvt interface{}) {
 			MsgType:    msgType,
 			Body:       body,
 			Timestamp:  ts,
+			MediaMeta:  mediaMeta,
 		})
 
 		unread := -1
@@ -512,7 +537,7 @@ func (s *Session) handleHistorySync(ctx context.Context, evt *events.HistorySync
 			if msgID == "" {
 				continue
 			}
-			msgType, body := extractMessageContent(wmi.GetMessage())
+			msgType, body, mediaMeta := extractMessageDetails(wmi.GetMessage())
 			if body == "" {
 				continue
 			}
@@ -539,6 +564,7 @@ func (s *Session) handleHistorySync(ctx context.Context, evt *events.HistorySync
 				Body:       body,
 				Timestamp:  ts,
 				Status:     2,
+				MediaMeta:  mediaMeta,
 			})
 			if ts >= latestTS {
 				latestTS = ts
@@ -746,52 +772,197 @@ func isNumericOnly(s string) bool {
 }
 
 func extractMessageContent(msg *waE2E.Message) (string, string) {
+	msgType, body, _ := extractMessageDetails(msg)
+	return msgType, body
+}
+
+func extractMessageDetails(msg *waE2E.Message) (string, string, string) {
 	if msg == nil {
-		return "", ""
+		return "", "", ""
 	}
 	if c := strings.TrimSpace(msg.GetConversation()); c != "" {
-		return "text", c
+		return "text", c, ""
 	}
 	if ext := msg.GetExtendedTextMessage(); ext != nil {
 		if t := strings.TrimSpace(ext.GetText()); t != "" {
-			return "text", t
+			return "text", t, ""
 		}
 	}
 	if img := msg.GetImageMessage(); img != nil {
 		if cap := strings.TrimSpace(img.GetCaption()); cap != "" {
-			return "image", "[Imagem] " + cap
+			return "image", "[Imagem] " + cap, ""
 		}
-		return "image", "[Imagem]"
+		return "image", "[Imagem]", ""
 	}
 	if vid := msg.GetVideoMessage(); vid != nil {
 		if cap := strings.TrimSpace(vid.GetCaption()); cap != "" {
-			return "video", "[Vídeo] " + cap
+			return "video", "[Vídeo] " + cap, ""
 		}
-		return "video", "[Vídeo]"
+		return "video", "[Vídeo]", ""
 	}
 	if aud := msg.GetAudioMessage(); aud != nil {
-		if aud.GetPTT() {
-			return "audio", "[Áudio]"
+		body := "[Áudio]"
+		if sec := aud.GetSeconds(); sec > 0 {
+			body = fmt.Sprintf("[Áudio %d:%02d]", sec/60, sec%60)
 		}
-		return "audio", "[Áudio]"
+		return "audio", body, encodeAudioMeta(aud)
 	}
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		if fn := strings.TrimSpace(doc.GetFileName()); fn != "" {
-			return "document", "[Documento: " + fn + "]"
+			return "document", "[Documento: " + fn + "]", ""
 		}
-		return "document", "[Documento]"
+		return "document", "[Documento]", ""
 	}
 	if msg.GetStickerMessage() != nil {
-		return "sticker", "[Figurinha]"
+		return "sticker", "[Figurinha]", ""
 	}
 	if loc := msg.GetLocationMessage(); loc != nil {
 		if name := strings.TrimSpace(loc.GetName()); name != "" {
-			return "location", "[Localização: " + name + "]"
+			return "location", "[Localização: " + name + "]", ""
 		}
-		return "location", "[Localização]"
+		return "location", "[Localização]", ""
 	}
 	if msg.GetContactMessage() != nil {
-		return "contact", "[Contato]"
+		return "contact", "[Contato]", ""
 	}
-	return "", ""
+	return "", "", ""
+}
+
+// TranscribeAudioMessage downloads an audio message on demand, transcribes it with Gemini, and caches the result.
+func (s *Session) TranscribeAudioMessage(ctx context.Context, messageID string, transcriber *gemini.Transcriber) (string, bool, error) {
+	rec, found, err := s.appStore.GetMessageForTranscription(ctx, s.id, messageID)
+	if err != nil {
+		return "", false, err
+	}
+	if !found {
+		return "", false, ErrMessageNotFound
+	}
+	if clean := strings.TrimSpace(rec.Transcript); clean != "" {
+		return clean, true, nil
+	}
+	if rec.MsgType != "audio" {
+		return "", false, ErrMessageNotAudio
+	}
+	if strings.TrimSpace(rec.MediaMeta) == "" {
+		return "", false, ErrAudioMetaMissing
+	}
+	if transcriber == nil || !transcriber.Configured() {
+		return "", false, gemini.ErrNotConfigured
+	}
+
+	s.transcribeMu.Lock()
+	if call, active := s.transcribeInFlight[messageID]; active {
+		s.transcribeMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return "", false, call.err
+			}
+			return call.transcript, true, nil
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		}
+	}
+	call := &transcribeCall{done: make(chan struct{})}
+	s.transcribeInFlight[messageID] = call
+	s.transcribeMu.Unlock()
+
+	go func() {
+		defer func() {
+			close(call.done)
+			s.transcribeMu.Lock()
+			delete(s.transcribeInFlight, messageID)
+			s.transcribeMu.Unlock()
+		}()
+
+		workCtx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		defer cancel()
+
+		transcript, workErr := s.runAudioTranscription(workCtx, rec, transcriber)
+		call.transcript = transcript
+		call.err = workErr
+	}()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return "", false, call.err
+		}
+		return call.transcript, false, nil
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *Session) runAudioTranscription(ctx context.Context, rec storage.MessageRecord, transcriber *gemini.Transcriber) (string, error) {
+	aud, err := decodeAudioMeta(rec.MediaMeta)
+	if err != nil {
+		return "", fmt.Errorf("metadados de audio invalidos: %w", err)
+	}
+	if aud.GetFileLength() > gemini.MaxAudioBytes {
+		return "", gemini.ErrAudioTooLarge
+	}
+
+	s.mu.RLock()
+	client := s.client
+	connected := s.state == StateConnected
+	s.mu.RUnlock()
+	if client == nil || !connected {
+		return "", ErrSessionNotConnected
+	}
+
+	audioBytes, err := client.Download(ctx, aud)
+	if err != nil {
+		return "", fmt.Errorf("baixar audio do whatsapp: %w", err)
+	}
+	if len(audioBytes) > gemini.MaxAudioBytes {
+		return "", gemini.ErrAudioTooLarge
+	}
+
+	transcript, err := transcriber.TranscribeAudio(ctx, audioBytes, aud.GetMimetype())
+	if err != nil {
+		return "", err
+	}
+	if err := s.appStore.UpdateMessageTranscript(ctx, s.id, rec.ID, transcript); err != nil {
+		log.Printf("[wa:%s] failed to persist transcript msg=%s: %v", s.id, rec.ID, err)
+	}
+	return transcript, nil
+}
+
+func encodeAudioMeta(aud *waE2E.AudioMessage) string {
+	if aud == nil || len(aud.GetMediaKey()) == 0 || (aud.GetDirectPath() == "" && aud.GetURL() == "") {
+		return ""
+	}
+	minimal := &waE2E.AudioMessage{
+		URL:               aud.URL,
+		Mimetype:          aud.Mimetype,
+		FileSHA256:        aud.FileSHA256,
+		FileLength:        aud.FileLength,
+		Seconds:           aud.Seconds,
+		PTT:               aud.PTT,
+		MediaKey:          aud.MediaKey,
+		FileEncSHA256:     aud.FileEncSHA256,
+		DirectPath:        aud.DirectPath,
+		MediaKeyTimestamp: aud.MediaKeyTimestamp,
+	}
+	raw, err := proto.Marshal(minimal)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func decodeAudioMeta(encoded string) (*waE2E.AudioMessage, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return nil, err
+	}
+	var aud waE2E.AudioMessage
+	if err := proto.Unmarshal(raw, &aud); err != nil {
+		return nil, err
+	}
+	if len(aud.GetMediaKey()) == 0 || (aud.GetDirectPath() == "" && aud.GetURL() == "") {
+		return nil, errors.New("descritor de midia incompleto")
+	}
+	return &aud, nil
 }

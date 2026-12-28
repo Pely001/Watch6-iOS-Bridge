@@ -42,4 +42,30 @@ class WhatsAppClientTest {
         assertEquals("Telegram", MessagingPlatform.TELEGRAM.label)
         assertTrue(MessagingPlatform.WHATSAPP.accentColorHex != MessagingPlatform.TELEGRAM.accentColorHex)
     }
+
+    @Test
+    fun `buildTranscribePath encodes message id under selected session`() {
+        val cfg = WhatsAppServerConfig(
+            baseUrl = "https://bridge.example.com",
+            bearerToken = "tok_123",
+            sessionId = "work 1",
+        )
+        val path = WhatsAppApiClient.buildTranscribePath(cfg, "MSG/123+abc")
+        assertEquals("/api/v1/whatsapp/sessions/work%201/messages/MSG%2F123%2Babc/transcribe", path)
+
+        val tgPath = WhatsAppApiClient.buildTranscribePath(cfg, "42", MessagingPlatform.TELEGRAM)
+        assertEquals("/api/v1/telegram/messages/42/transcribe", tgPath)
+
+        val msg = WhatsAppMessage(
+            id = "m1",
+            chatJid = "123@s.whatsapp.net",
+            senderName = "Pedro",
+            fromMe = false,
+            type = "audio",
+            text = "[Áudio 0:12]",
+            timestamp = 100L,
+        )
+        assertEquals("", msg.transcript)
+        assertFalse(msg.canTranscribe)
+    }
 }

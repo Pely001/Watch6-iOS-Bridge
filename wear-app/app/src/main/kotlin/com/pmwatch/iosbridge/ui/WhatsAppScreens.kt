@@ -156,6 +156,7 @@ internal fun WhatsAppOverlayHost(
     var activeNotificationUid by remember { mutableStateOf<Int?>(null) }
 
     var isLoading by remember { mutableStateOf(false) }
+    var transcribingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
 
@@ -248,6 +249,34 @@ internal fun WhatsAppOverlayHost(
                 errorMsg = it.message ?: "Falha ao enviar"
             }
             isLoading = false
+        }
+    }
+
+    fun transcribeAudioMessage(messageId: String, chatJid: String) {
+        if (!serverConfig.isConfigured || messageId in transcribingMessageIds) return
+        val targetPlatform = activePlatform
+        scope.launch {
+            transcribingMessageIds = transcribingMessageIds + messageId
+            errorMsg = null
+            WhatsAppApiClient.transcribeMessage(
+                config = serverConfig,
+                messageId = messageId,
+                chatJid = chatJid,
+                platform = targetPlatform,
+            )
+                .onSuccess { result ->
+                    messages = messages.map { msg ->
+                        if (msg.id == messageId) {
+                            msg.copy(transcript = result.transcript)
+                        } else {
+                            msg
+                        }
+                    }
+                }
+                .onFailure {
+                    errorMsg = it.message ?: "Falha ao transcrever áudio"
+                }
+            transcribingMessageIds = transcribingMessageIds - messageId
         }
     }
 
@@ -363,9 +392,11 @@ internal fun WhatsAppOverlayHost(
                             messages = messages,
                             draftText = draftReplyText,
                             isLoading = isLoading,
+                            transcribingIds = transcribingMessageIds,
                             errorMsg = errorMsg,
                             infoMsg = infoMsg,
                             onRefresh = { openChat(chat, activePlatform) },
+                            onTranscribeMessage = { msgId -> transcribeAudioMessage(msgId, chat.jid) },
                             onVoiceReply = {
                                 onRequestVoiceInput { recognized ->
                                     if (recognized.isNotBlank()) {
@@ -806,9 +837,11 @@ private fun WhatsAppThreadScreen(
     messages: List<WhatsAppMessage>,
     draftText: String,
     isLoading: Boolean,
+    transcribingIds: Set<String>,
     errorMsg: String?,
     infoMsg: String?,
     onRefresh: () -> Unit,
+    onTranscribeMessage: (String) -> Unit,
     onVoiceReply: () -> Unit,
     onKeyboardReply: () -> Unit,
     onSendDraft: () -> Unit,
@@ -890,7 +923,18 @@ private fun WhatsAppThreadScreen(
                 }
             } else {
                 items(messages, key = { "msg_${it.id}_${it.timestamp}" }) { msg ->
-                    WhatsAppBubble(msg = msg, isGroup = chat.isGroup, bubbleOutColor = bubbleOutColor)
+                    WhatsAppBubble(
+                        msg = msg,
+                        isGroup = chat.isGroup,
+                        bubbleOutColor = bubbleOutColor,
+                        accentColor = accentColor,
+                        isTranscribing = msg.id in transcribingIds,
+                        onTranscribe = if (msg.canTranscribe && msg.transcript.isBlank()) {
+                            { onTranscribeMessage(msg.id) }
+                        } else {
+                            null
+                        },
+                    )
                 }
             }
 
@@ -1015,6 +1059,9 @@ private fun WhatsAppBubble(
     msg: WhatsAppMessage,
     isGroup: Boolean,
     bubbleOutColor: Color = WA_BUBBLE_OUT,
+    accentColor: Color = WA_GREEN,
+    isTranscribing: Boolean = false,
+    onTranscribe: (() -> Unit)? = null,
 ) {
     val bgColor = if (msg.fromMe) bubbleOutColor else WA_BUBBLE_IN
     val align = if (msg.fromMe) Alignment.End else Alignment.Start
@@ -1053,6 +1100,40 @@ private fun WhatsAppBubble(
                 lineHeight = 15.sp,
                 color = Color(0xFFE9EDEF),
             )
+            if (msg.transcript.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.24f))
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = msg.transcript,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = Color(0xFFF3F7F6),
+                    )
+                }
+            } else if (onTranscribe != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.30f))
+                        .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                        .clickable(enabled = !isTranscribing, onClick = onTranscribe)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (isTranscribing) "Transcrevendo..." else "Transcrever",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor,
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -1219,6 +1300,7 @@ private fun TelegramAuthScreen(
 ) {
     var step by remember(initialState) { mutableStateOf(initialState) }
     var isLoading by remember { mutableStateOf(false) }
+    var transcribingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -1351,6 +1433,7 @@ private fun WhatsAppPairScreen(
 ) {
     var pairingCode by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var transcribingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 

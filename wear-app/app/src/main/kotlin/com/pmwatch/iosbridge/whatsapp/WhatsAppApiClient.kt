@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets
 object WhatsAppApiClient {
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 12_000
+    private const val TRANSCRIBE_READ_TIMEOUT_MS = 45_000
 
     private fun basePath(config: WhatsAppServerConfig, platform: MessagingPlatform): String {
         return when (platform) {
@@ -117,6 +118,8 @@ object WhatsAppApiClient {
                             text = item.optString("text", ""),
                             timestamp = item.optLong("timestamp", 0L),
                             status = item.optInt("status", 1),
+                            transcript = item.optString("transcript", ""),
+                            canTranscribe = item.optBoolean("canTranscribe", false),
                         ),
                     )
                 }
@@ -167,6 +170,46 @@ object WhatsAppApiClient {
         }
     }
 
+    internal fun buildTranscribePath(
+        config: WhatsAppServerConfig,
+        messageId: String,
+        platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
+    ): String {
+        val msgEnc = encodeSegment(messageId)
+        return "${basePath(config, platform)}/messages/$msgEnc/transcribe"
+    }
+
+    suspend fun transcribeMessage(
+        config: WhatsAppServerConfig,
+        messageId: String,
+        chatJid: String = "",
+        platform: MessagingPlatform = MessagingPlatform.WHATSAPP,
+    ): Result<WhatsAppTranscribeResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val path = buildTranscribePath(config, messageId, platform)
+            val body = JSONObject()
+            if (chatJid.isNotBlank()) {
+                body.put("jid", chatJid)
+            }
+            val obj = requestJson(
+                config = config,
+                method = "POST",
+                path = path,
+                body = body,
+                readTimeoutMs = TRANSCRIBE_READ_TIMEOUT_MS,
+            )
+            val transcript = obj.optString("transcript", "").trim()
+            if (transcript.isBlank()) {
+                throw IOException("Servidor retornou transcrição vazia")
+            }
+            WhatsAppTranscribeResult(
+                id = obj.optString("id", messageId),
+                transcript = transcript,
+                cached = obj.optBoolean("cached", false),
+            )
+        }
+    }
+
     private fun parseChatsArray(arr: JSONArray?): List<WhatsAppChat> {
         if (arr == null) return emptyList()
         return buildList(arr.length()) {
@@ -202,6 +245,7 @@ object WhatsAppApiClient {
         method: String,
         path: String,
         body: JSONObject? = null,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
     ): JSONObject {
         if (config.bearerToken.isBlank()) {
             throw IOException("Token do servidor não configurado")
@@ -210,7 +254,7 @@ object WhatsAppApiClient {
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
+            readTimeout = readTimeoutMs
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Authorization", "Bearer ${config.bearerToken}")
             if (body != null) {

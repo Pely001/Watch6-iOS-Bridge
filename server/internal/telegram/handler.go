@@ -2,22 +2,27 @@ package telegram
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/pely001/watch6-ios-bridge/server/internal/gemini"
 )
 
 // Handler exposes Telegram REST endpoints under /api/v1/telegram using the same
 // JSON contract as the WhatsApp module for chats, messages, resolve, and send.
 type Handler struct {
-	svc *Service
+	svc         *Service
+	transcriber *gemini.Transcriber
 }
 
-// NewHandler creates a Handler bound to the Telegram Service.
-func NewHandler(svc *Service) *Handler {
-	return &Handler{svc: svc}
+// NewHandler creates a Handler bound to the Telegram Service and optional Gemini transcriber.
+func NewHandler(svc *Service, transcriber *gemini.Transcriber) *Handler {
+	return &Handler{svc: svc, transcriber: transcriber}
 }
 
 // RegisterRoutes attaches Telegram endpoints to the protected API mux.
@@ -29,6 +34,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/telegram/chats/{jid}/messages", h.handleListMessages)
 	mux.HandleFunc("POST /api/v1/telegram/resolve", h.handleResolve)
 	mux.HandleFunc("POST /api/v1/telegram/messages", h.handleSendMessage)
+	mux.HandleFunc("POST /api/v1/telegram/messages/{messageId}/transcribe", h.handleTranscribeMessage)
+	mux.HandleFunc("POST /api/v1/telegram/chats/{jid}/messages/{messageId}/transcribe", h.handleTranscribeMessage)
 }
 
 func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -185,6 +192,67 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		"timestamp": ts,
 		"duplicate": duplicate,
 	})
+}
+
+type transcribeRequest struct {
+	JID string `json:"jid"`
+}
+
+func (h *Handler) handleTranscribeMessage(w http.ResponseWriter, r *http.Request) {
+	rawID := r.PathValue("messageId")
+	if unescaped, err := url.PathUnescape(rawID); err == nil {
+		rawID = unescaped
+	}
+	messageID := strings.TrimSpace(rawID)
+	if messageID == "" {
+		writeErr(w, http.StatusBadRequest, "messageId obrigatorio")
+		return
+	}
+
+	chatID := strings.TrimSpace(r.PathValue("jid"))
+	if unescaped, err := url.PathUnescape(chatID); err == nil {
+		chatID = strings.TrimSpace(unescaped)
+	}
+	if chatID == "" {
+		chatID = strings.TrimSpace(r.URL.Query().Get("jid"))
+	}
+	if chatID == "" && r.Body != nil {
+		var req transcribeRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, "json invalido")
+			return
+		}
+		chatID = strings.TrimSpace(req.JID)
+	}
+
+	transcript, cached, err := h.svc.TranscribeMessage(r.Context(), chatID, messageID, h.transcriber)
+	if err != nil {
+		log.Printf("[tg] transcribe chat=%s msg=%s error: %v", chatID, messageID, err)
+		writeErr(w, transcriptionErrorStatus(err), err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"sessionId":  "default",
+		"id":         messageID,
+		"transcript": transcript,
+		"cached":     cached,
+	})
+}
+
+func transcriptionErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrMessageNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrMessageNotAudio):
+		return http.StatusBadRequest
+	case errors.Is(err, gemini.ErrAudioTooLarge):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, gemini.ErrNotConfigured), errors.Is(err, ErrNotConnected):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusBadGateway
+	}
 }
 
 func parseLimit(raw string, fallback int) int {
