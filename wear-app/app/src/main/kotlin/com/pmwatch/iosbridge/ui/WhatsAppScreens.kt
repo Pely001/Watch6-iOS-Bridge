@@ -166,6 +166,7 @@ internal fun WhatsAppOverlayHost(
     var tgPhoneDraft by remember { mutableStateOf("") }
     var tgCodeDraft by remember { mutableStateOf("") }
     var tgPasswordDraft by remember { mutableStateOf("") }
+    var settingsDraft by remember(serverConfig) { mutableStateOf(serverConfig) }
 
     val scope = rememberCoroutineScope()
 
@@ -531,9 +532,13 @@ internal fun WhatsAppOverlayHost(
                 )
 
                 WhatsAppRoute.SERVER_SETTINGS -> WhatsAppServerSettingsScreen(
-                    config = serverConfig,
+                    draft = settingsDraft,
                     pendingAdbSetup = pendingAdbSetup,
+                    onUpdateDraft = { transform ->
+                        settingsDraft = transform(settingsDraft)
+                    },
                     onSave = { updated ->
+                        settingsDraft = updated
                         onSaveServerConfig(updated)
                         refreshChats()
                     },
@@ -1545,8 +1550,9 @@ private fun WhatsAppPairScreen(
 
 @Composable
 private fun WhatsAppServerSettingsScreen(
-    config: WhatsAppServerConfig,
+    draft: WhatsAppServerConfig,
     pendingAdbSetup: Pair<String, String>?,
+    onUpdateDraft: ((WhatsAppServerConfig) -> WhatsAppServerConfig) -> Unit,
     onSave: (WhatsAppServerConfig) -> Unit,
     onAcceptAdbSetup: () -> Unit,
     onDismissAdbSetup: () -> Unit,
@@ -1554,21 +1560,16 @@ private fun WhatsAppServerSettingsScreen(
     onOpenPair: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var baseUrl by remember(config.baseUrl) { mutableStateOf(config.baseUrl) }
-    var token by remember(config.bearerToken) { mutableStateOf(config.bearerToken) }
-    var sessionId by remember(config.sessionId) { mutableStateOf(config.sessionId) }
-    var markReadOnReply by remember(config.markReadOnReply) { mutableStateOf(config.markReadOnReply) }
-
     var testStatus by remember { mutableStateOf<String?>(null) }
     var testIsError by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun currentDraftConfig() = WhatsAppServerConfig(
-        baseUrl = baseUrl.trim(),
-        bearerToken = token.trim(),
-        sessionId = sessionId.trim().ifBlank { WhatsAppServerConfig.DEFAULT_SESSION_ID },
-        markReadOnReply = markReadOnReply,
+        baseUrl = draft.baseUrl.trim(),
+        bearerToken = draft.bearerToken.trim(),
+        sessionId = draft.sessionId.trim().ifBlank { WhatsAppServerConfig.DEFAULT_SESSION_ID },
+        markReadOnReply = draft.markReadOnReply,
     )
 
     WearListContainer {
@@ -1617,12 +1618,12 @@ private fun WhatsAppServerSettingsScreen(
         item(key = "srv_preset_dev") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                 CompactChip(
-                    onClick = { baseUrl = "http://192.168.1.200:8080" },
+                    onClick = { onUpdateDraft { it.copy(baseUrl = "http://192.168.1.200:8080") } },
                     label = { Text("LAN .200", fontSize = 10.sp) },
                     colors = ChipDefaults.chipColors(backgroundColor = WA_SURFACE, contentColor = Color.White),
                 )
                 CompactChip(
-                    onClick = { baseUrl = WhatsAppServerConfig.DEFAULT_BASE_URL },
+                    onClick = { onUpdateDraft { it.copy(baseUrl = WhatsAppServerConfig.DEFAULT_BASE_URL) } },
                     label = { Text("ADB 127.0.0.1", fontSize = 10.sp) },
                     colors = ChipDefaults.chipColors(backgroundColor = WA_SURFACE, contentColor = Color.White),
                 )
@@ -1632,10 +1633,12 @@ private fun WhatsAppServerSettingsScreen(
         item(key = "srv_url") {
             WearInputChip(
                 label = "URL do Servidor",
-                value = baseUrl,
+                value = draft.baseUrl,
                 placeholder = "https://...",
                 onClick = {
-                    onEditField("URL do Servidor", baseUrl, KeyboardType.Uri) { baseUrl = it }
+                    onEditField("URL do Servidor", draft.baseUrl, KeyboardType.Uri) { typed ->
+                        onUpdateDraft { it.copy(baseUrl = typed) }
+                    }
                 },
             )
         }
@@ -1643,10 +1646,12 @@ private fun WhatsAppServerSettingsScreen(
         item(key = "srv_token") {
             WearInputChip(
                 label = "Bearer Token",
-                value = if (token.isBlank()) "" else "••••${token.takeLast(6)}",
+                value = if (draft.bearerToken.isBlank()) "" else "••••${draft.bearerToken.takeLast(6)}",
                 placeholder = "Toque para informar token",
                 onClick = {
-                    onEditField("Bearer Token", token, KeyboardType.Text) { token = it }
+                    onEditField("Bearer Token", draft.bearerToken, KeyboardType.Text) { typed ->
+                        onUpdateDraft { it.copy(bearerToken = typed) }
+                    }
                 },
             )
         }
@@ -1654,10 +1659,12 @@ private fun WhatsAppServerSettingsScreen(
         item(key = "srv_session") {
             WearInputChip(
                 label = "Sessão (padrão: default)",
-                value = sessionId,
+                value = draft.sessionId,
                 placeholder = "default",
                 onClick = {
-                    onEditField("ID da Sessão", sessionId, KeyboardType.Text) { sessionId = it }
+                    onEditField("ID da Sessão", draft.sessionId, KeyboardType.Text) { typed ->
+                        onUpdateDraft { it.copy(sessionId = typed) }
+                    }
                 },
             )
         }
@@ -1665,12 +1672,12 @@ private fun WhatsAppServerSettingsScreen(
         item(key = "srv_mark_read") {
             ToggleChip(
                 modifier = Modifier.fillMaxWidth(),
-                checked = markReadOnReply,
-                onCheckedChange = { markReadOnReply = it },
+                checked = draft.markReadOnReply,
+                onCheckedChange = { checked -> onUpdateDraft { it.copy(markReadOnReply = checked) } },
                 label = { Text("Marcar lida ao responder", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 toggleControl = {
                     Icon(
-                        imageVector = ToggleChipDefaults.switchIcon(checked = markReadOnReply),
+                        imageVector = ToggleChipDefaults.switchIcon(checked = draft.markReadOnReply),
                         contentDescription = null,
                     )
                 },
