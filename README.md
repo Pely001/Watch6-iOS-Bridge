@@ -1,21 +1,22 @@
 # Watch6 iOS Bridge
 
-Receba as notificações do seu **iPhone (iOS)** direto no **Samsung Galaxy Watch** (ou qualquer relógio **Wear OS 3+**) **sem precisar instalar nenhum aplicativo no iPhone**.
+Receba as notificações, controle suas músicas e atenda chamadas do seu **iPhone (iOS)** direto no **Samsung Galaxy Watch** (ou qualquer relógio **Wear OS 3+**) **100% via Bluetooth**, **sem precisar instalar nenhum aplicativo no iPhone** e **sem servidor**.
 
-O aplicativo roda inteiramente no relógio e usa o protocolo nativo **ANCS (Apple Notification Center Service)** da Apple via Bluetooth Low Energy (BLE).
+O aplicativo roda inteiramente no relógio usando os protocolos nativos da Apple via Bluetooth Low Energy (BLE): **ANCS** (*Apple Notification Center Service*) e **AMS** (*Apple Media Service*).
+
+> 💡 Quer apenas a versão estável e direta só via Bluetooth? Você está no lugar certo (`main`).
+> *(Recursos experimentais de uso pessoal que dependem de servidor próprio — como WhatsApp/Telegram/Saúde/PWA — ficam separados em outra branch.)*
 
 ---
 
-## Recursos
+## Recursos (`v1.2.0`)
 
-- **Zero app no iPhone:** funciona direto pelos Ajustes de Bluetooth do iOS.
-- **Conexão e reconexão automáticas:** conecta sozinho ao iPhone pareado ao abrir o serviço, ao detectar o iPhone por perto ou ao reiniciar o relógio.
-- **Sem recarga lenta ao conectar:** opção **Somente Novas** (ativada por padrão) ignora notificações antigas acumuladas e salva em disco os alertas já lidos.
-- **Marcar como lida sincronizado:** deslizar ou tocar em **Marcar lida** na notificação (ou **Marcar todas como lidas** no app) limpa também na Central de Notificações do iPhone.
-- **Identificação e ícones por app:** reconhece WhatsApp, YouTube, Instagram, Telegram, Mensagens, Ligações, Gmail, Outlook, Nubank, Inter, Itaú, iFood, Spotify e mais — além de consultar dinamicamente no iPhone o nome de qualquer app desconhecido.
-- **Estável com notificações ricas e 2º plano:** protege contra desconexões em alertas do YouTube e oferece atalho **Liberar 2º Plano** para evitar cortes de bateria.
-- **Acorda a tela ao notificar:** controle rápido **Acender Tela** na própria interface do relógio.
-- **Assinatura Release única:** futuras atualizações podem ser instaladas por cima sem perder pareamento ou configurações.
+- **Zero app no iPhone e zero internet:** tudo funciona direto pelos Ajustes de Bluetooth do iOS.
+- **Notificações em tempo real (ANCS):** alertas por app com ícone, cor, **Somente Novas** (ignora histórico antigo ao conectar) e **Marcar lida** sincronizado com a Central de Notificações do iPhone.
+- **Chamadas recebidas com tela cheia:** toca/vibra no relógio com botões **Atender** e **Recusar** direto no iPhone *(com suporte opcional à agenda de contatos do próprio relógio se a permissão Contatos for concedida)*.
+- **Player offline Bluetooth (AMS) com atalho próprio (`Player`):** controle Spotify, Apple Music e outros players do iPhone (`Play/Pause`, `Próxima`, `Anterior`, `Aleatório`), veja faixa/artista/progresso na tela e **gire o arco/bisel do relógio para aumentar e abaixar o volume**.
+- **Conexão automática e estável:** reconecta ao iPhone pareado ao iniciar ou reiniciar o relógio, protege contra desconexões e oferece atalho **Liberar 2º Plano**.
+- **Assinatura Release única:** atualizações podem ser instaladas por cima sem perder pareamento ou configurações.
 
 ---
 
@@ -23,7 +24,7 @@ O aplicativo roda inteiramente no relógio e usa o protocolo nativo **ANCS (Appl
 
 Baixe a versão mais recente na página de **Releases**:
 
-- [**Baixar `Watch6-iOS-Bridge-v1.1.1.apk` (Releases)**](https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest)
+- [**Baixar `Watch6-iOS-Bridge-v1.2.0.apk` (Releases)**](https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest)
 - Scripts instaladores automáticos no repositório:
   - Windows: [`installer/instalar-windows.bat`](installer/instalar-windows.bat)
   - Mac / Linux: [`installer/instalar-mac-linux.sh`](installer/instalar-mac-linux.sh)
@@ -61,18 +62,18 @@ Os scripts abaixo baixam o **ADB oficial do Google** e o **APK** automaticamente
 
 > **Aviso transparente:** em alguns modelos com **Wear OS 4 / One UI 5+**, a Samsung bloqueia o instalador local quando não iniciado via ADB. Se o passo final abaixo der erro de permissão no seu relógio, use a **Opção 1 (PC)** ou a **Opção 3 (celular Android emprestado por 2 min)**.
 
-1. No **iPhone**, baixe o arquivo [`Watch6-iOS-Bridge-v1.1.1.apk`](https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest) pelo Safari (ele ficará salvo no app **Arquivos > Downloads**).
+1. No **iPhone**, baixe o arquivo [`Watch6-iOS-Bridge-v1.2.0.apk`](https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest) pelo Safari (ele ficará salvo no app **Arquivos > Downloads**).
 2. No **Galaxy Watch**, abra a **Google Play Store do relógio** e instale o app gratuito **AnExplorer File Manager**.
 3. Conecte o iPhone e o relógio no **mesmo Wi-Fi**.
 4. Abra o **AnExplorer** no relógio, vá na opção **Transferência / Wi-Fi Share** e ligue o servidor (ele mostrará um endereço como `http://192.168.x.x:xxxx`).
-5. No **Safari do iPhone**, abra esse endereço e faça upload do `Watch6-iOS-Bridge-v1.1.1.apk` para o relógio.
+5. No **Safari do iPhone**, abra esse endereço e faça upload do `Watch6-iOS-Bridge-v1.2.0.apk` para o relógio.
 6. No **AnExplorer** do relógio, abra a pasta **Download**, toque no APK, permita **Instalar apps desconhecidos** quando o sistema pedir e toque em **Instalar**.
 
 ---
 
 ### Opção 3 — Sem PC (usando qualquer celular Android emprestado por 2 minutos)
 
-1. No celular Android, instale **Wear Installer 2** ou **Bugjaeger** pela Google Play Store e baixe o `Watch6-iOS-Bridge-v1.1.1.apk`.
+1. No celular Android, instale **Wear Installer 2** ou **Bugjaeger** pela Google Play Store e baixe o `Watch6-iOS-Bridge-v1.2.0.apk`.
 2. Conecte no IP e porta de **Depuração por Wi-Fi** do relógio e envie o APK direto para o relógio.
 
 *(Depois de instalar, você já pode desligar a **Depuração por Wi-Fi** e **Depuração ADB** no relógio para economizar bateria.)*
@@ -92,11 +93,11 @@ Os scripts abaixo baixam o **ADB oficial do Google** e o **APK** automaticamente
 
 ---
 
-## Dicas de uso e atualização
+## Como usar o Player e Chamadas
 
-- **Testar na hora:** toque em **Testar Alerta** dentro do app ou bloqueie a tela do iPhone e mande uma notificação (o iOS não envia notificações para o relógio enquanto o app está aberto em primeiro plano no iPhone).
-- **Tela não acendendo:** confirme que **Acender Tela** está ligado no app e que **Configurações > Notificações > Configurações avançadas > Acender tela** está ativado no relógio.
-- **Atualizações futuras:** como as versões oficiais usam a mesma chave de assinatura Release, basta instalar o novo APK por cima sem perder o pareamento. *(Quem instalou a versão antiga de Debug precisará desinstalar uma única vez antes de instalar a Release).*
+- **Player offline (`Player`):** depois de conectado ao iPhone, dê play no Spotify/Apple Music no iPhone e abra o atalho **Player** na gaveta do relógio (ou **Player Bluetooth** no app principal). Gire o arco físico do relógio para ajustar o volume no iPhone.
+- **Chamadas:** ao receber ligação no iPhone, a tela cheia aparece no relógio com **Atender** e **Recusar**. *(Opcional: nas configurações de Permissões do app **iOS Bridge** no relógio, você pode liberar **Contatos** se tiver contatos sincronizados na agenda local do relógio.)*
+- **Testar notificações:** toque em **Testar Alerta** dentro do app ou bloqueie a tela do iPhone e mande uma notificação (o iOS não envia notificações ao relógio enquanto o app está aberto em primeiro plano no iPhone).
 
 ---
 

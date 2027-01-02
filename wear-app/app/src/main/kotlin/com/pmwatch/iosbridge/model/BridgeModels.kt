@@ -110,5 +110,19 @@ data class AncsParsedNotification(
     val categoryId: Int = 0,
     val isSilent: Boolean = false,
     val isPreExisting: Boolean = false,
+    val hasPositiveAction: Boolean = false,
     val hasNegativeAction: Boolean = false,
+)
+
+/**
+ * Active incoming call state mirrored from iOS ANCS for full-screen call UI and auto-dismiss.
+ */
+data class ActiveIncomingCall(
+    val uid: Int,
+    val callerName: String,
+    val appName: String,
+    val subtitle: String,
+    val accentColor: Int,
+    val hasPositiveAction: Boolean,
+    val hasNegativeAction: Boolean,
 )

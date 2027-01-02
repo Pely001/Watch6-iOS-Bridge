@@ -1,6 +1,10 @@
 package com.pmwatch.iosbridge.state
 
+import com.pmwatch.iosbridge.ams.AmsEntityUpdate
+import com.pmwatch.iosbridge.ams.AmsProtocol
+import com.pmwatch.iosbridge.ams.MediaPlaybackState
 import com.pmwatch.iosbridge.ancs.AppBrandInfo
+import com.pmwatch.iosbridge.model.ActiveIncomingCall
 import com.pmwatch.iosbridge.model.BridgeUiState
 import com.pmwatch.iosbridge.model.ConnectionStage
 import com.pmwatch.iosbridge.model.LogEntry
@@ -26,6 +30,12 @@ object BridgeStateRepository {
     private val nextLogId = AtomicLong(1L)
     private val _uiState = MutableStateFlow(BridgeUiState())
     val uiState: StateFlow<BridgeUiState> = _uiState.asStateFlow()
+
+    private val _activeIncomingCall = MutableStateFlow<ActiveIncomingCall?>(null)
+    val activeIncomingCall: StateFlow<ActiveIncomingCall?> = _activeIncomingCall.asStateFlow()
+
+    private val _mediaState = MutableStateFlow(MediaPlaybackState())
+    val mediaState: StateFlow<MediaPlaybackState> = _mediaState.asStateFlow()
 
     private val logTimeFormat = ThreadLocal.withInitial {
         SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -119,6 +129,53 @@ object BridgeStateRepository {
     fun clearRecentNotifications() {
         _uiState.update { current ->
             current.copy(recentNotifications = emptyList())
+        }
+    }
+
+    /**
+     * Publishes or clears the active incoming iOS call presented on the watch.
+     */
+    fun setActiveIncomingCall(call: ActiveIncomingCall?) {
+        _activeIncomingCall.value = call
+    }
+
+    /**
+     * Clears the active incoming call overlay only when its ANCS UID matches [uid].
+     */
+    fun clearActiveIncomingCallIfMatches(uid: Int) {
+        _activeIncomingCall.update { current ->
+            if (current?.uid == uid) null else current
+        }
+    }
+
+    /**
+     * Marks whether Apple Media Service (AMS) is currently active on the connected iPhone GATT link.
+     */
+    fun setMediaServiceAvailable(available: Boolean) {
+        _mediaState.update { current ->
+            if (available) {
+                current.copy(amsAvailable = true)
+            } else {
+                MediaPlaybackState(amsAvailable = false)
+            }
+        }
+    }
+
+    /**
+     * Updates the supported AMS remote command IDs reported by the active iOS media source.
+     */
+    fun updateMediaSupportedCommands(commands: Set<Int>) {
+        _mediaState.update { current ->
+            current.copy(amsAvailable = true, supportedCommands = commands)
+        }
+    }
+
+    /**
+     * Applies an incoming AMS entity attribute update to the live media player state.
+     */
+    fun applyMediaEntityUpdate(update: AmsEntityUpdate) {
+        _mediaState.update { current ->
+            AmsProtocol.applyUpdate(current, update)
         }
     }
 

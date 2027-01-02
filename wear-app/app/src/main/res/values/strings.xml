@@ -7,4 +7,6 @@
     <string name="channel_alerts_desc">Alertas recebidos do iOS via ANCS</string>
     <string name="channel_silent_name">Notificações Silenciosas iPhone</string>
     <string name="channel_silent_desc">Notificações silenciosas ou pré-existentes do iOS</string>
+    <string name="channel_calls_name">Chamadas Recebidas iPhone</string>
+    <string name="channel_calls_desc">Tela cheia e vibração para chamadas recebidas via ANCS</string>
 </resources>

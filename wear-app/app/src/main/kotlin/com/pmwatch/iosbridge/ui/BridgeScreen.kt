@@ -90,8 +90,24 @@ fun BridgeScreen(
     onClearLogs: () -> Unit,
 ) {
     var showLogsScreen by remember { mutableStateOf(false) }
+    var showMediaScreen by remember { mutableStateOf(false) }
 
-    if (showLogsScreen) {
+    if (showMediaScreen) {
+        BackHandler { showMediaScreen = false }
+        SwipeToDismissBox(
+            onDismissed = { showMediaScreen = false },
+        ) { isBackground ->
+            if (isBackground) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colors.background),
+                )
+            } else {
+                MediaScreen(onBack = { showMediaScreen = false })
+            }
+        }
+    } else if (showLogsScreen) {
         BackHandler { showLogsScreen = false }
         SwipeToDismissBox(
             onDismissed = { showLogsScreen = false },
@@ -123,6 +139,7 @@ fun BridgeScreen(
             onToggleAutoStart = onToggleAutoStart,
             onRequestBatteryOptimization = onRequestBatteryOptimization,
             onMarkAllRead = onMarkAllRead,
+            onOpenMedia = { showMediaScreen = true },
             onOpenLogs = { showLogsScreen = true },
         )
     }
@@ -141,6 +158,7 @@ private fun BridgeHomeScreen(
     onToggleAutoStart: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onMarkAllRead: () -> Unit,
+    onOpenMedia: () -> Unit,
     onOpenLogs: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
@@ -270,6 +288,32 @@ private fun BridgeHomeScreen(
 
             item(key = "section_settings") {
                 SectionHeading("Ajustes Rápidos")
+            }
+
+            item(key = "media_entry_chip") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenMedia,
+                    label = {
+                        Text(
+                            text = "Player Bluetooth",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = "Spotify / Mídia offline + arco",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = ChipDefaults.chipColors(
+                        backgroundColor = Color(0xFF10301C),
+                        contentColor = Color.White,
+                    ),
+                )
             }
 
             item(key = "skip_pre_existing_toggle") {
