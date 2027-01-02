@@ -1,110 +1,41 @@
-# Watch6 iOS Bridge
+# Watch6 iOS Bridge — Edição Pessoal com Servidor (`feat/whatsapp-homeserver`)
 
-Receba as notificações do seu **iPhone (iOS)** direto no **Samsung Galaxy Watch** (ou qualquer relógio **Wear OS 3+**) **sem precisar instalar nenhum aplicativo no iPhone**.
-
-O aplicativo roda inteiramente no relógio e usa o protocolo nativo **ANCS (Apple Notification Center Service)** da Apple via Bluetooth Low Energy (BLE).
-
----
-
-## Recursos
-
-- **Zero app no iPhone:** funciona direto pelos Ajustes de Bluetooth do iOS.
-- **Conexão e reconexão automáticas:** conecta sozinho ao iPhone pareado ao abrir o serviço, ao detectar o iPhone por perto ou ao reiniciar o relógio.
-- **Sem recarga lenta ao conectar:** opção **Somente Novas** (ativada por padrão) ignora notificações antigas acumuladas e salva em disco os alertas já lidos.
-- **Marcar como lida sincronizado:** deslizar ou tocar em **Marcar lida** na notificação (ou **Marcar todas como lidas** no app) limpa também na Central de Notificações do iPhone.
-- **Identificação e ícones por app:** reconhece WhatsApp, YouTube, Instagram, Telegram, Mensagens, Ligações, Gmail, Outlook, Nubank, Inter, Itaú, iFood, Spotify e mais — além de consultar dinamicamente no iPhone o nome de qualquer app desconhecido.
-- **Estável com notificações ricas e 2º plano:** protege contra desconexões em alertas do YouTube e oferece atalho **Liberar 2º Plano** para evitar cortes de bateria.
-- **Acorda a tela ao notificar:** controle rápido **Acender Tela** na própria interface do relógio.
-- **Assinatura Release única:** futuras atualizações podem ser instaladas por cima sem perder pareamento ou configurações.
+> ⚠️ **Aviso importante:** esta branch contém recursos **experimentais**, pensados para **uso pessoal**, e **exige um servidor próprio rodando** (código em [`server/`](server/README.md)) para a maioria das funções extras abaixo.
+>
+> 👉 **Procurando a versão pública e estável só via Bluetooth (sem precisar de servidor)?** Use a branch principal **[`main`](../../tree/main)**!
 
 ---
 
-## Download
+## O que esta versão adiciona além da branch `main`
 
-Baixe a versão mais recente na página de **Releases**:
+Além de toda a ponte Bluetooth **ANCS** (notificações, chamadas Atender/Recusar e Player offline com controle de volume pelo arco), esta branch implementa módulos conectados ao seu servidor pessoal em Go:
 
-- [**Baixar `Watch6-iOS-Bridge-v1.1.1.apk` (Releases)**](https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest)
-- Scripts instaladores automáticos no repositório:
-  - Windows: [`installer/instalar-windows.bat`](installer/instalar-windows.bat)
-  - Mac / Linux: [`installer/instalar-mac-linux.sh`](installer/instalar-mac-linux.sh)
-
----
-
-## Passo 1 — Preparar o relógio (1 minuto)
-
-1. Conecte o relógio no **mesmo Wi-Fi** que você vai usar na instalação.
-2. No relógio, vá em **Configurações > Sobre o relógio > Informações do software**.
-3. Toque **7 vezes seguidas** em **Número da versão** até aparecer *"Modo desenvolvedor ativado"*.
-4. Volte para **Configurações**, role até o final e abra **Opções do desenvolvedor**.
-5. Ative **Depuração ADB** e depois **Depuração por Wi-Fi**.
+- **WhatsApp e Telegram no relógio (com atalhos próprios):** lista de conversas, visualização de mensagens, resposta por voz/ditado e sincronização de leitura com o servidor (`whatsmeow` e `gotd/td`).
+- **Transcrição de áudio sob demanda (experimental):** usa a API do Gemini no servidor para transcrever áudios recebidos no WhatsApp e Telegram direto na tela do relógio.
+- **Identificador de chamadas pela agenda do WhatsApp:** cruza o número recebido via ANCS com o cache offline sincronizado do `whatsmeow` no servidor (além de fallback opcional para a agenda local do relógio).
+- **Módulo Saúde + PWA (`/health/`) (experimental):** coleta passos (`TYPE_STEP_COUNTER` + Health Services), calorias, distância, andares, elevação, sono básico e batimentos cardíacos (passivo + medição sob demanda), exibindo tudo em um painel **PWA** acessível pelo Safari do iPhone.
 
 ---
 
-## Passo 2 — Escolher como instalar no relógio
+## Pré-requisitos obrigatórios desta branch
 
-### Opção 1 — Computador (Windows, Mac ou Linux) — *Mais fácil e rápido*
-
-Os scripts abaixo baixam o **ADB oficial do Google** e o **APK** automaticamente e guiam todo o processo em português:
-
-- **Windows:** baixe [`instalar-windows.bat`](installer/instalar-windows.bat) (ou baixe nos Releases) e dê **dois cliques**.
-- **Mac / Linux:** baixe [`instalar-mac-linux.sh`](installer/instalar-mac-linux.sh) e execute no terminal:
-  ```bash
-  chmod +x instalar-mac-linux.sh
-  ./instalar-mac-linux.sh
-  ```
-
-> **Dica importante:** durante o pareamento (*Depuração por Wi-Fi > Parear novo dispositivo*), mantenha a tela do relógio acesa tocando nela de leve — se a tela apagar, o relógio cancela o código na hora.
+1. **Subir o servidor Go em [`server/`](server/README.md):** via Docker em VPS/VM (ex.: Google Cloud `e2-micro`) ou homeserver com túnel HTTPS privado (Tailscale Serve/Funnel ou Cloudflare Tunnel).
+2. **Configurar segredos apenas localmente:** crie seu `.env` fora do Git com `API_TOKEN` forte (e, opcionalmente, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` e `GEMINI_API_KEY`). **Nunca** exponha sua URL real, tokens ou porta `8080` aberta publicamente sem autenticação/túnel.
+3. **Compilar e instalar no relógio via ADB:**
+   ```bash
+   cd wear-app
+   ./gradlew testDebugUnitTest assembleRelease
+   ```
+   E configurar URL + `API_TOKEN` na tela **Servidor WhatsApp** do relógio (ou via intent `wa_setup_url` / `wa_setup_token` documentado em [`server/README.md`](server/README.md)).
 
 ---
 
-### Opção 2 — Sem PC e sem celular Android (direto pelo Relógio + Safari do iPhone)
-
-> **Aviso transparente:** em alguns modelos com **Wear OS 4 / One UI 5+**, a Samsung bloqueia o instalador local quando não iniciado via ADB. Se o passo final abaixo der erro de permissão no seu relógio, use a **Opção 1 (PC)** ou a **Opção 3 (celular Android emprestado por 2 min)**.
-
-1. No **iPhone**, baixe o arquivo [`Watch6-iOS-Bridge-v1.1.1.apk`](https://github.com/Pely001/Watch6-iOS-Bridge/releases/latest) pelo Safari (ele ficará salvo no app **Arquivos > Downloads**).
-2. No **Galaxy Watch**, abra a **Google Play Store do relógio** e instale o app gratuito **AnExplorer File Manager**.
-3. Conecte o iPhone e o relógio no **mesmo Wi-Fi**.
-4. Abra o **AnExplorer** no relógio, vá na opção **Transferência / Wi-Fi Share** e ligue o servidor (ele mostrará um endereço como `http://192.168.x.x:xxxx`).
-5. No **Safari do iPhone**, abra esse endereço e faça upload do `Watch6-iOS-Bridge-v1.1.1.apk` para o relógio.
-6. No **AnExplorer** do relógio, abra a pasta **Download**, toque no APK, permita **Instalar apps desconhecidos** quando o sistema pedir e toque em **Instalar**.
-
----
-
-### Opção 3 — Sem PC (usando qualquer celular Android emprestado por 2 minutos)
-
-1. No celular Android, instale **Wear Installer 2** ou **Bugjaeger** pela Google Play Store e baixe o `Watch6-iOS-Bridge-v1.1.1.apk`.
-2. Conecte no IP e porta de **Depuração por Wi-Fi** do relógio e envie o APK direto para o relógio.
-
-*(Depois de instalar, você já pode desligar a **Depuração por Wi-Fi** e **Depuração ADB** no relógio para economizar bateria.)*
-
----
-
-## Passo 3 — Conectar o relógio ao iPhone
-
-1. No relógio, ligue **Bluetooth** e **Localização (GPS)**.
-2. No iPhone, deixe a tela **desbloqueada** em **Ajustes > Bluetooth** perto do relógio.
-3. Abra o app **iOS Bridge** no relógio e toque em **Buscar iPhone** (aceite todas as permissões de Dispositivos Próximos, Localização e Notificações).
-4. Quando o **iPhone** aparecer na lista do relógio, toque nele para conectar.
-5. Aceite o **Pedido de Emparelhamento Bluetooth** tanto no relógio quanto no iPhone.
-6. Quando o iOS perguntar **"Permitir que [Relógio] receba suas notificações do iPhone?"**, toque em **Permitir**.
-   - Se não aparecer o pop-up, entre em **Ajustes > Bluetooth** no iPhone, toque no **`(i)`** ao lado do relógio e ative **Compartilhar Notificações do Sistema**.
-7. Quando o card principal ficar verde com **Conectado**, já está funcionando! Recomenda-se tocar também em **Liberar 2º Plano** nos Ajustes Rápidos para evitar que o relógio desconecte quando a tela apagar.
-
----
-
-## Dicas de uso e atualização
-
-- **Testar na hora:** toque em **Testar Alerta** dentro do app ou bloqueie a tela do iPhone e mande uma notificação (o iOS não envia notificações para o relógio enquanto o app está aberto em primeiro plano no iPhone).
-- **Tela não acendendo:** confirme que **Acender Tela** está ligado no app e que **Configurações > Notificações > Configurações avançadas > Acender tela** está ativado no relógio.
-- **Atualizações futuras:** como as versões oficiais usam a mesma chave de assinatura Release, basta instalar o novo APK por cima sem perder o pareamento. *(Quem instalou a versão antiga de Debug precisará desinstalar uma única vez antes de instalar a Release).*
-
----
-
-## Para desenvolvedores (compilar a partir do código-fonte)
+## Testes
 
 ```bash
-cd wear-app
-./gradlew testDebugUnitTest assembleDebug
-```
+# Backend Go (dentro de server/)
+CGO_ENABLED=0 go test -v ./... && CGO_ENABLED=0 go vet ./...
 
-Para assinar uma build `release` otimizada com R8 (`isMinifyEnabled = true`, `isShrinkResources = true`), crie `wear-app/keystore.properties` (ignorado pelo Git) apontando para sua keystore `.jks` e execute `./gradlew assembleRelease`.
+# App Wear OS (dentro de wear-app/)
+cd wear-app && ./gradlew testDebugUnitTest assembleRelease
+```

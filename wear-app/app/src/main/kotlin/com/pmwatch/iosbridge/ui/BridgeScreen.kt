@@ -102,6 +102,8 @@ fun BridgeScreen(
     onRequestVoiceInput: ((String) -> Unit) -> Unit,
 ) {
     var showLogsScreen by remember { mutableStateOf(false) }
+    var showHealthScreen by remember { mutableStateOf(false) }
+    var showMediaScreen by remember { mutableStateOf(false) }
     var whatsAppInitialRoute by remember { mutableStateOf<WhatsAppRoute?>(null) }
     var messagingPlatform by remember { mutableStateOf(MessagingPlatform.WHATSAPP) }
 
@@ -109,6 +111,8 @@ fun BridgeScreen(
         val target = uiState.pendingWhatsAppTarget
         if (target != null) {
             showLogsScreen = false
+            showHealthScreen = false
+            showMediaScreen = false
             messagingPlatform = target.platform
             whatsAppInitialRoute = WhatsAppRoute.CHATS
         }
@@ -117,6 +121,8 @@ fun BridgeScreen(
     LaunchedEffect(pendingAdbSetup) {
         if (pendingAdbSetup != null && whatsAppInitialRoute == null) {
             showLogsScreen = false
+            showHealthScreen = false
+            showMediaScreen = false
             whatsAppInitialRoute = WhatsAppRoute.SERVER_SETTINGS
         }
     }
@@ -137,6 +143,39 @@ fun BridgeScreen(
             onRequestVoiceInput = onRequestVoiceInput,
             onClose = { whatsAppInitialRoute = null },
         )
+    } else if (showMediaScreen) {
+        BackHandler { showMediaScreen = false }
+        SwipeToDismissBox(
+            onDismissed = { showMediaScreen = false },
+        ) { isBackground ->
+            if (isBackground) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colors.background),
+                )
+            } else {
+                MediaScreen(onBack = { showMediaScreen = false })
+            }
+        }
+    } else if (showHealthScreen) {
+        BackHandler { showHealthScreen = false }
+        SwipeToDismissBox(
+            onDismissed = { showHealthScreen = false },
+        ) { isBackground ->
+            if (isBackground) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colors.background),
+                )
+            } else {
+                HealthScreen(
+                    serverConfig = uiState.serverConfig,
+                    onBack = { showHealthScreen = false },
+                )
+            }
+        }
     } else if (showLogsScreen) {
         BackHandler { showLogsScreen = false }
         SwipeToDismissBox(
@@ -177,6 +216,8 @@ fun BridgeScreen(
                 messagingPlatform = MessagingPlatform.TELEGRAM
                 whatsAppInitialRoute = WhatsAppRoute.CHATS
             },
+            onOpenHealth = { showHealthScreen = true },
+            onOpenMedia = { showMediaScreen = true },
             onOpenWhatsAppSettings = {
                 messagingPlatform = MessagingPlatform.WHATSAPP
                 whatsAppInitialRoute = WhatsAppRoute.SERVER_SETTINGS
@@ -217,6 +258,8 @@ private fun BridgeHomeScreen(
     onMarkAllRead: () -> Unit,
     onOpenWhatsApp: () -> Unit,
     onOpenTelegram: () -> Unit,
+    onOpenHealth: () -> Unit,
+    onOpenMedia: () -> Unit,
     onOpenWhatsAppSettings: () -> Unit,
     onOpenWhatsAppNotification: (RecentNotificationUi) -> Unit,
     onOpenLogs: () -> Unit,
@@ -329,6 +372,58 @@ private fun BridgeHomeScreen(
                     },
                     colors = ChipDefaults.chipColors(
                         backgroundColor = Color(0xFF0D2B3E),
+                        contentColor = Color.White,
+                    ),
+                )
+            }
+
+            item(key = "health_entry_chip") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenHealth,
+                    label = {
+                        Text(
+                            text = "Saúde & PWA",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = "Passos, batimentos e sync",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = ChipDefaults.chipColors(
+                        backgroundColor = Color(0xFF132D30),
+                        contentColor = Color.White,
+                    ),
+                )
+            }
+
+            item(key = "media_entry_chip") {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenMedia,
+                    label = {
+                        Text(
+                            text = "Player Bluetooth",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = "Spotify / Mídia offline + arco",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = ChipDefaults.chipColors(
+                        backgroundColor = Color(0xFF10301C),
                         contentColor = Color.White,
                     ),
                 )

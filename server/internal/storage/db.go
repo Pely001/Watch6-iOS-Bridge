@@ -147,6 +147,9 @@ CREATE TABLE IF NOT EXISTS transcript_cache (
 	_, _ = s.DB.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN transcript TEXT NOT NULL DEFAULT ''`)
 	// Remove empty non-group contact rows inserted by earlier directory sync.
 	_, _ = s.DB.ExecContext(ctx, `DELETE FROM chats WHERE is_group = 0 AND last_timestamp = 0 AND last_message_preview = ''`)
+	if err := s.migrateHealth(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 

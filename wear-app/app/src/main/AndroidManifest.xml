@@ -30,8 +30,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Health Services (Phase 2) -->
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
+
+    <!-- Optional Watch Contacts lookup for caller ID -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- On-demand HTTP client for Homeserver WhatsApp REST API -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -89,6 +98,43 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".HealthActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_health_launcher"
+            android:label="Saúde"
+            android:launchMode="singleTop"
+            android:roundIcon="@mipmap/ic_health_launcher_round"
+            android:taskAffinity="com.pmwatch.iosbridge.health">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".MediaActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_media_launcher"
+            android:label="Player"
+            android:launchMode="singleTop"
+            android:roundIcon="@mipmap/ic_media_launcher_round"
+            android:taskAffinity="com.pmwatch.iosbridge.media">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".IncomingCallActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:turnScreenOn="true" />
+
         <service
             android:name=".ble.AncsBridgeService"
             android:enabled="true"
@@ -109,6 +155,15 @@
             android:name=".notification.NotificationActionReceiver"
             android:enabled="true"
             android:exported="false" />
+
+        <service
+            android:name=".health.HealthPassiveListenerService"
+            android:exported="true"
+            android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING">
+            <intent-filter>
+                <action android:name="androidx.health.services.client.action.PASSIVE_DATA_UPDATE" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

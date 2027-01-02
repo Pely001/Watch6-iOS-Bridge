@@ -1618,8 +1618,8 @@ private fun WhatsAppServerSettingsScreen(
         item(key = "srv_preset_dev") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                 CompactChip(
-                    onClick = { onUpdateDraft { it.copy(baseUrl = "http://192.168.1.200:8080") } },
-                    label = { Text("LAN .200", fontSize = 10.sp) },
+                    onClick = { onUpdateDraft { it.copy(baseUrl = "https://") } },
+                    label = { Text("HTTPS", fontSize = 10.sp) },
                     colors = ChipDefaults.chipColors(backgroundColor = WA_SURFACE, contentColor = Color.White),
                 )
                 CompactChip(

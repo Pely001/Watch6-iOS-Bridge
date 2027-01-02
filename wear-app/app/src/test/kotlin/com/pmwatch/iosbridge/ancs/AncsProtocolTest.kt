@@ -292,6 +292,24 @@ class AncsProtocolTest {
         assertFalse(store.contains(11))
     }
 
+    @Test
+    fun parseIncomingCallPacket_preservesCategoryAndPositiveNegativeActions() {
+        val packet = byteArrayOf(
+            0x00, // Added
+            0x18, // Positive (0x08) | Negative (0x10)
+            AncsConstants.CATEGORY_INCOMING_CALL.toByte(),
+            0x01,
+            0x2A, 0x00, 0x00, 0x00,
+        )
+        val event = AncsProtocol.parseNotificationSource(packet)
+        assertNotNull(event)
+        event!!
+        assertEquals(AncsConstants.CATEGORY_INCOMING_CALL, event.categoryId)
+        assertTrue(event.hasPositiveAction)
+        assertTrue(event.hasNegativeAction)
+        assertFalse(event.isPreExisting)
+    }
+
     private fun buildDataSourceResponse(
         notificationUid: Int,
         appId: String,

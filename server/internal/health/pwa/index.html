@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Watch6 Saúde" />
+  <meta name="theme-color" content="#0B1116" />
+  <title>Watch6 Saúde</title>
+  <link rel="manifest" href="/health/manifest.webmanifest" />
+  <link rel="icon" href="/health/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/health/icon-192.png" />
+  <style>
+    :root {
+      --bg: #0b1116;
+      --card: #141e26;
+      --card-2: #192630;
+      --border: #223340;
+      --text: #eef6f4;
+      --muted: #8ca3ad;
+      --green: #25d366;
+      --blue: #2aabee;
+      --red: #ff5c72;
+      --amber: #ffb84d;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #112a24 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100dvh;
+      padding: calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 28px);
+    }
+    .wrap { max-width: 520px; margin: 0 auto; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 32px; height: 32px; border-radius: 9px; }
+    .brand h1 { font-size: 19px; margin: 0; font-weight: 700; letter-spacing: -0.2px; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 8px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--green);
+      color: #062112;
+      border-color: transparent;
+      width: 100%;
+      padding: 12px 16px;
+      font-size: 15px;
+      border-radius: 14px;
+    }
+    .card {
+      background: rgba(20, 30, 38, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 16px;
+      margin-bottom: 12px;
+      backdrop-filter: blur(8px);
+    }
+    .hero {
+      display: flex; align-items: center; gap: 18px;
+    }
+    .ring-wrap { position: relative; width: 108px; height: 108px; flex: 0 0 108px; }
+    .ring-center {
+      position: absolute; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center;
+    }
+    .ring-val { font-size: 21px; font-weight: 800; letter-spacing: -0.4px; }
+    .ring-lbl { font-size: 11px; color: var(--muted); }
+    .hero-meta { flex: 1; min-width: 0; }
+    .hero-title { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+    .hero-goal { font-size: 15px; font-weight: 600; margin-top: 4px; }
+    .goal-edit {
+      margin-top: 8px; font-size: 12px; color: var(--blue);
+      background: none; border: 0; padding: 0; cursor: pointer; font-weight: 600;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px 10px;
+    }
+    .stat-k { font-size: 11px; color: var(--muted); }
+    .stat-v { font-size: 19px; font-weight: 800; margin-top: 4px; letter-spacing: -0.3px; }
+    .stat-u { font-size: 11px; color: var(--muted); font-weight: 500; margin-left: 2px; }
+    .card-hdr {
+      display: flex; align-items: baseline; justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .card-title { font-size: 14px; font-weight: 700; }
+    .card-note { font-size: 12px; color: var(--muted); }
+    .input {
+      width: 100%;
+      background: #0d151b;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 14px;
+      margin: 10px 0 12px;
+    }
+    .err {
+      background: rgba(255, 92, 114, 0.14);
+      border: 1px solid rgba(255, 92, 114, 0.45);
+      color: #ffd5dc;
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    .day-detail {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .hidden { display: none; }
+    .footer-actions { display: flex; gap: 8px; justify-content: center; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand">
+        <img src="/health/icon.svg" alt="Watch6 Saúde" />
+        <div>
+          <h1>Watch6 Saúde</h1>
+          <div class="sub" id="syncStatus">Conectando...</div>
+        </div>
+      </div>
+      <button class="btn hidden" id="refreshBtn" type="button">Atualizar</button>
+    </div>
+
+    <div id="errorBox" class="err hidden"></div>
+
+    <section id="loginCard" class="card hidden">
+      <div class="card-title">Conectar ao servidor</div>
+      <div class="sub" style="margin-top:6px;">
+        Cole o mesmo <strong>API_TOKEN</strong> configurado no servidor e usado no Galaxy Watch6.
+        Ele fica salvo apenas neste aparelho.
+      </div>
+      <form id="loginForm">
+        <input id="tokenInput" class="input" type="password" autocomplete="off" placeholder="Seu Bearer Token..." required />
+        <button class="btn btn-primary" type="submit">Entrar</button>
+      </form>
+    </section>
+
+    <main id="dash" class="hidden">
+      <section class="card hero">
+        <div class="ring-wrap">
+          <svg viewBox="0 0 108 108" width="108" height="108">
+            <circle cx="54" cy="54" r="45" fill="none" stroke="#223340" stroke-width="10" />
+            <circle id="stepsArc" cx="54" cy="54" r="45" fill="none" stroke="#25D366" stroke-width="10"
+              stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="282.74"
+              transform="rotate(-90 54 54)" />
+          </svg>
+          <div class="ring-center">
+            <div class="ring-val" id="stepsVal">0</div>
+            <div class="ring-lbl">passos</div>
+          </div>
+        </div>
+        <div class="hero-meta">
+          <div class="hero-title" id="todayLabel">Hoje</div>
+          <div class="hero-goal" id="goalProgress">0% da meta (8.000)</div>
+          <div class="sub" id="hrRangeLabel">FC hoje: --</div>
+          <button class="goal-edit" id="editGoalBtn" type="button">Alterar meta diária</button>
+        </div>
+      </section>
+
+      <section class="grid">
+        <div class="stat">
+          <div class="stat-k">Batimentos</div>
+          <div class="stat-v" style="color:var(--red);" id="bpmVal">--<span class="stat-u">bpm</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Calorias</div>
+          <div class="stat-v" style="color:var(--amber);" id="calVal">0<span class="stat-u">kcal</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Distância</div>
+          <div class="stat-v" style="color:var(--blue);" id="distVal">0,0<span class="stat-u">km</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Sono</div>
+          <div class="stat-v" style="color:#a78bfa;" id="sleepVal">--<span class="stat-u">h</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Andares</div>
+          <div class="stat-v" style="color:var(--green);" id="floorsVal">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k">Elevação</div>
+          <div class="stat-v" style="color:var(--blue);" id="elevVal">0<span class="stat-u">m</span></div>
+        </div>
+      </section>
+      <div class="sub" id="sleepWindowLabel" style="margin:-4px 4px 12px; padding-left:2px;"></div>
+
+      <section class="card">
+        <div class="card-hdr">
+          <div class="card-title">Batimentos recentes</div>
+          <div class="card-note" id="hrChartMeta">Sem leituras</div>
+        </div>
+        <div id="hrChart"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-hdr">
+          <div class="card-title">Histórico de passos</div>
+          <div class="card-note">Toque em um dia</div>
+        </div>
+        <div id="stepsChart"></div>
+        <div class="day-detail" id="dayDetail"></div>
+      </section>
+
+      <div class="footer-actions">
+        <button class="btn" id="logoutBtn" type="button">Trocar Token</button>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "pmwatch_health_token";
+    const GOAL_KEY = "pmwatch_health_step_goal";
+
+    const $ = (id) => document.getElementById(id);
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/health/sw.js", { scope: "/health/" }).catch(() => {});
+    }
+
+    // Allow #token=... bookmark / one-tap pairing and scrub hash from URL bar.
+    if (location.hash && location.hash.includes("token=")) {
+      const params = new URLSearchParams(location.hash.slice(1));
+      const hashToken = (params.get("token") || "").trim();
+      if (hashToken) {
+        localStorage.setItem(TOKEN_KEY, hashToken);
+        history.replaceState(null, "", location.pathname);
+      }
+    }
+
+    function getGoal() {
+      const v = parseInt(localStorage.getItem(GOAL_KEY) || "8000", 10);
+      return Number.isFinite(v) && v >= 500 ? v : 8000;
+    }
+
+    function fmtNum(n) {
+      return Number(n || 0).toLocaleString("pt-BR");
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return "--";
+      return new Date(ts * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function fmtDayShort(dayStr) {
+      if (!dayStr || dayStr.length < 10) return dayStr || "";
+      return dayStr.slice(8, 10) + "/" + dayStr.slice(5, 7);
+    }
+
+    function fmtSleepDuration(mins) {
+      const m = Number(mins || 0);
+      if (m <= 0) return "--";
+      const h = Math.floor(m / 60);
+      const rem = m % 60;
+      return `${h}h${String(rem).padStart(2, "0")}`;
+    }
+
+    function showError(msg) {
+      const box = $("errorBox");
+      if (!msg) {
+        box.classList.add("hidden");
+        box.textContent = "";
+      } else {
+        box.textContent = msg;
+        box.classList.remove("hidden");
+      }
+    }
+
+    function showLogin(msg) {
+      $("dash").classList.add("hidden");
+      $("refreshBtn").classList.add("hidden");
+      $("loginCard").classList.remove("hidden");
+      $("syncStatus").textContent = "Aguardando token";
+      showError(msg || "");
+    }
+
+    function renderHeartChart(samples) {
+      const el = $("hrChart");
+      if (!samples || samples.length === 0) {
+        $("hrChartMeta").textContent = "Aguardando leituras do Watch6";
+        el.innerHTML = '<div class="sub">Nenhuma leitura de BPM sincronizada ainda.</div>';
+        return;
+      }
+      const vals = samples.map((s) => Number(s.bpm || 0)).filter((v) => v > 0);
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = Math.max(10, max - min);
+      const w = 440, h = 110, padX = 10, padY = 12;
+
+      const pts = samples.map((s, idx) => {
+        const x = samples.length === 1
+          ? w / 2
+          : padX + (idx / (samples.length - 1)) * (w - padX * 2);
+        const norm = (Number(s.bpm) - min) / span;
+        const y = h - padY - norm * (h - padY * 2);
+        return [x.toFixed(1), y.toFixed(1)];
+      });
+
+      const poly = pts.map((p) => p.join(",")).join(" ");
+      const firstT = fmtTime(samples[0].timestamp);
+      const lastT = fmtTime(samples[samples.length - 1].timestamp);
+      $("hrChartMeta").textContent = `Mín ${Math.round(min)} • Máx ${Math.round(max)} bpm (${firstT}–${lastT})`;
+
+      el.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="110" preserveAspectRatio="none">
+          <polyline fill="none" stroke="#ff5c72" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />
+          ${pts.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="3.2" fill="#ff8a9b" />`).join("")}
+        </svg>
+      `;
+    }
+
+    function renderStepsChart(days, goal) {
+      const el = $("stepsChart");
+      const detail = $("dayDetail");
+      if (!days || days.length === 0) {
+        el.innerHTML = '<div class="sub">Sem histórico diário sincronizado ainda.</div>';
+        detail.innerHTML = "";
+        return;
+      }
+
+      const ordered = [...days].slice(0, 14).reverse();
+      const maxSteps = Math.max(goal, ...ordered.map((d) => Number(d.steps || 0)), 1000);
+      const w = 440, h = 130, barAreaH = 98;
+      const colW = w / ordered.length;
+
+      const bars = ordered.map((d, idx) => {
+        const steps = Number(d.steps || 0);
+        const bh = Math.max(4, Math.round((steps / maxSteps) * barAreaH));
+        const bw = Math.min(28, Math.max(10, colW * 0.58));
+        const x = idx * colW + (colW - bw) / 2;
+        const y = barAreaH - bh + 8;
+        const fill = steps >= goal ? "#25D366" : "#2AABEE";
+        const lbl = fmtDayShort(d.day);
+        return `
+          <g class="bar-day" data-idx="${idx}" style="cursor:pointer;">
+            <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh}" rx="5" fill="${fill}" opacity="0.92" />
+            <text x="${(x + bw / 2).toFixed(1)}" y="${h - 4}" text-anchor="middle" fill="#8ca3ad" font-size="10">${lbl}</text>
+          </g>
+        `;
+      }).join("");
+
+      const goalY = (8 + barAreaH - (goal / maxSteps) * barAreaH).toFixed(1);
+      el.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="130">
+          <line x1="0" y1="${goalY}" x2="${w}" y2="${goalY}" stroke="#25D366" stroke-dasharray="4 4" stroke-opacity="0.45" />
+          ${bars}
+        </svg>
+      `;
+
+      const selectIdx = (idx) => {
+        const d = ordered[idx];
+        if (!d) return;
+        const km = (Number(d.distanceMeters || 0) / 1000).toFixed(2).replace(".", ",");
+        const hr = d.heartRateAvg ? `${Math.round(d.heartRateAvg)} bpm méd` : "--";
+        const slp = d.sleepMinutes > 0 ? ` • Sono ${fmtSleepDuration(d.sleepMinutes)}` : "";
+        detail.innerHTML = `
+          <span><strong>${fmtDayShort(d.day)}</strong>: ${fmtNum(d.steps)} passos</span>
+          <span>${fmtNum(d.calories)} kcal • ${km} km • ${hr}${slp}</span>
+        `;
+      };
+      selectIdx(ordered.length - 1);
+
+      el.querySelectorAll(".bar-day").forEach((node) => {
+        node.addEventListener("click", () => selectIdx(Number(node.getAttribute("data-idx"))));
+      });
+    }
+
+    function renderSummary(data) {
+      const today = data.today || {};
+      const goal = getGoal();
+      const steps = Number(today.steps || 0);
+      const pct = Math.min(100, Math.round((steps / goal) * 100));
+      const circum = 282.74;
+      const offset = circum * (1 - Math.min(1, steps / goal));
+
+      $("stepsArc").style.strokeDashoffset = offset.toFixed(2);
+      $("stepsVal").textContent = fmtNum(steps);
+      $("todayLabel").textContent = today.day ? `Hoje (${fmtDayShort(today.day)})` : "Hoje";
+      $("goalProgress").textContent = `${pct}% da meta (${fmtNum(goal)})`;
+
+      const lastBpm = today.lastBpm ? Math.round(today.lastBpm) : "--";
+      $("bpmVal").innerHTML = `${lastBpm}<span class="stat-u">bpm</span>`;
+      $("calVal").innerHTML = `${fmtNum(today.calories || 0)}<span class="stat-u">kcal</span>`;
+      const kmStr = (Number(today.distanceMeters || 0) / 1000).toFixed(1).replace(".", ",");
+      $("distVal").innerHTML = `${kmStr}<span class="stat-u">km</span>`;
+      const sleepMins = Number(today.sleepMinutes || 0);
+      if (sleepMins > 0) {
+        const sh = Math.floor(sleepMins / 60);
+        const sm = String(sleepMins % 60).padStart(2, "0");
+        $("sleepVal").innerHTML = `${sh}h${sm}`;
+      } else {
+        $("sleepVal").innerHTML = `--<span class="stat-u">h</span>`;
+      }
+      $("floorsVal").textContent = fmtNum(today.floors || 0);
+      $("elevVal").innerHTML = `${fmtNum(today.elevationGainMeters || 0)}<span class="stat-u">m</span>`;
+      if (today.sleepStartAt > 0 && today.sleepEndAt > today.sleepStartAt) {
+        $("sleepWindowLabel").textContent = `Sono registrado: ${fmtTime(today.sleepStartAt)} – ${fmtTime(today.sleepEndAt)}`;
+      } else if (sleepMins > 0) {
+        $("sleepWindowLabel").textContent = `Sono total hoje: ${fmtSleepDuration(sleepMins)}`;
+      } else {
+        $("sleepWindowLabel").textContent = "Sono básico: aguardando ciclo noturno do Watch6";
+      }
+
+      if (today.heartRateMin > 0 && today.heartRateMax > 0) {
+        $("hrRangeLabel").textContent = `FC hoje: ${Math.round(today.heartRateMin)}–${Math.round(today.heartRateMax)} bpm (últ. ${fmtTime(today.lastBpmAt)})`;
+      } else {
+        $("hrRangeLabel").textContent = "FC hoje: aguardando leituras";
+      }
+
+      $("syncStatus").textContent = today.updatedAt
+        ? `Última sync: ${fmtTime(today.updatedAt)}`
+        : "Sem sincronização hoje";
+
+      renderHeartChart(data.recentHeartRates || []);
+      renderStepsChart(data.days || [], goal);
+
+      $("loginCard").classList.add("hidden");
+      $("dash").classList.remove("hidden");
+      $("refreshBtn").classList.remove("hidden");
+      showError("");
+    }
+
+    async function loadSummary() {
+      const token = (localStorage.getItem(TOKEN_KEY) || "").trim();
+      if (!token) {
+        showLogin();
+        return;
+      }
+      $("syncStatus").textContent = "Atualizando...";
+      try {
+        const resp = await fetch("/api/v1/health/summary?days=14", {
+          headers: { "Authorization": "Bearer " + token }
+        });
+        if (resp.status === 401 || resp.status === 403) {
+          localStorage.removeItem(TOKEN_KEY);
+          showLogin("Token inválido ou recusado. Informe o token novamente.");
+          return;
+        }
+        if (!resp.ok) {
+          throw new Error("HTTP " + resp.status);
+        }
+        const data = await resp.json();
+        renderSummary(data);
+      } catch (err) {
+        showError("Erro ao carregar dados: " + (err.message || err));
+        $("syncStatus").textContent = "Erro de conexão";
+      }
+    }
+
+    $("loginForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = $("tokenInput").value.trim();
+      if (!val) return;
+      localStorage.setItem(TOKEN_KEY, val);
+      $("tokenInput").value = "";
+      loadSummary();
+    });
+
+    $("refreshBtn").addEventListener("click", loadSummary);
+
+    $("logoutBtn").addEventListener("click", () => {
+      localStorage.removeItem(TOKEN_KEY);
+      showLogin();
+    });
+
+    $("editGoalBtn").addEventListener("click", () => {
+      const raw = prompt("Qual sua meta diária de passos?", String(getGoal()));
+      if (!raw) return;
+      const n = parseInt(raw.replace(/\D/g, ""), 10);
+      if (Number.isFinite(n) && n >= 500 && n <= 100000) {
+        localStorage.setItem(GOAL_KEY, String(n));
+        loadSummary();
+      }
+    });
+
+    loadSummary();
+  </script>
+</body>
+</html>

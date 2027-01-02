@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import com.pmwatch.iosbridge.health.HealthSyncManager
 import com.pmwatch.iosbridge.state.BridgeStateRepository
 
 /**
@@ -19,6 +20,7 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        HealthSyncManager.restoreMonitoringInBackground(context)
         val autoStart = prefs.getBoolean(KEY_AUTO_START_ON_BOOT, true)
         if (!autoStart) return
 

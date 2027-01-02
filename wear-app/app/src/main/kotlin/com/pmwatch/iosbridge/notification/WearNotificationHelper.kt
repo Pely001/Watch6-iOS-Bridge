@@ -16,14 +16,17 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.pmwatch.iosbridge.IncomingCallActivity
 import com.pmwatch.iosbridge.MainActivity
 import com.pmwatch.iosbridge.R
 import com.pmwatch.iosbridge.TelegramActivity
 import com.pmwatch.iosbridge.WhatsAppActivity
 import com.pmwatch.iosbridge.ancs.AncsConstants
 import com.pmwatch.iosbridge.ancs.AppBrandCatalog
+import com.pmwatch.iosbridge.ancs.AppBrandInfo
 import com.pmwatch.iosbridge.ancs.AppIconCategory
 import com.pmwatch.iosbridge.ble.AncsBridgeService
+import com.pmwatch.iosbridge.model.ActiveIncomingCall
 import com.pmwatch.iosbridge.model.AncsParsedNotification
 import com.pmwatch.iosbridge.state.BridgeStateRepository
 import com.pmwatch.iosbridge.whatsapp.MessagingPlatform
@@ -36,6 +39,7 @@ object WearNotificationHelper {
     const val CHANNEL_SERVICE_ID = "ancs_bridge_service"
     const val CHANNEL_ALERTS_ID = "ancs_ios_alerts_v2"
     const val CHANNEL_SILENT_ID = "ancs_ios_silent"
+    const val CHANNEL_CALLS_ID = "ancs_ios_calls"
 
     private const val LEGACY_CHANNEL_ALERTS_ID = "ancs_ios_alerts"
     private const val ANCS_TAG = "ancs"
@@ -82,7 +86,19 @@ object WearNotificationHelper {
             enableVibration(false)
         }
 
-        manager.createNotificationChannels(listOf(serviceChannel, alertsChannel, silentChannel))
+        val callsChannel = NotificationChannel(
+            CHANNEL_CALLS_ID,
+            context.getString(R.string.channel_calls_name),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(R.string.channel_calls_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 500L, 350L, 500L)
+            enableLights(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
+        manager.createNotificationChannels(listOf(serviceChannel, alertsChannel, silentChannel, callsChannel))
     }
 
     /**
@@ -138,6 +154,11 @@ object WearNotificationHelper {
         ensureChannels(context)
 
         val brand = AppBrandCatalog.resolve(item.appIdentifier, item.appDisplayName)
+        if (item.categoryId == AncsConstants.CATEGORY_INCOMING_CALL && !item.isPreExisting) {
+            postIncomingCallNotification(context, item, brand)
+            return
+        }
+
         val smallIconRes = AppBrandIconRenderer.getSmallIconRes(brand.category)
         val badgeBitmap = AppBrandIconRenderer.getBadgeBitmap(context, brand)
 
@@ -249,11 +270,141 @@ object WearNotificationHelper {
         }
     }
 
+    private fun postIncomingCallNotification(
+        context: Context,
+        item: AncsParsedNotification,
+        brand: AppBrandInfo,
+    ) {
+        val resolved = CallerDirectory.resolveCallerInstant(
+            context = context,
+            title = item.title,
+            subtitle = item.subtitle,
+            message = item.message,
+            brandDisplayName = brand.displayName,
+        )
+        var callerName = resolved.displayName
+        val callDetail = resolved.subtitle
+
+        BridgeStateRepository.setActiveIncomingCall(
+            ActiveIncomingCall(
+                uid = item.notificationUid,
+                callerName = callerName,
+                appName = brand.displayName,
+                subtitle = callDetail,
+                accentColor = brand.primaryColor,
+                hasPositiveAction = item.hasPositiveAction,
+                hasNegativeAction = item.hasNegativeAction,
+            ),
+        )
+        CallRingerController.startRinging(context, item.notificationUid)
+
+        notifyIncomingCall(context, item, brand, callerName, callDetail)
+
+        if (!resolved.resolved && resolved.phoneDigits != null) {
+            CallerDirectory.resolveOnlineAsync(context, resolved.phoneDigits) { resolvedName ->
+                callerName = resolvedName
+                if (BridgeStateRepository.activeIncomingCall.value?.uid == item.notificationUid) {
+                    BridgeStateRepository.updateActiveIncomingCallCaller(
+                        uid = item.notificationUid,
+                        callerName = resolvedName,
+                        subtitle = callDetail,
+                    )
+                    notifyIncomingCall(context, item, brand, resolvedName, callDetail)
+                }
+            }
+        }
+
+        if (shouldWakeScreen(context)) {
+            wakeWatchScreen(context)
+        }
+    }
+
+    private fun notifyIncomingCall(
+        context: Context,
+        item: AncsParsedNotification,
+        brand: AppBrandInfo,
+        callerName: String,
+        callDetail: String,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        val smallIconRes = AppBrandIconRenderer.getSmallIconRes(brand.category)
+        val badgeBitmap = AppBrandIconRenderer.getBadgeBitmap(context, brand)
+
+        val callUiIntent = Intent(context, IncomingCallActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(IncomingCallActivity.EXTRA_CALL_UID, item.notificationUid)
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            context,
+            item.notificationUid xor 0x1A2B3C4D,
+            callUiIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val declineIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_DECLINE_CALL
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_UID, item.notificationUid)
+        }
+        val declinePendingIntent = PendingIntent.getBroadcast(
+            context,
+            item.notificationUid xor 0x5A5A5A5A,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS_ID)
+            .setSmallIcon(smallIconRes)
+            .setColor(brand.primaryColor)
+            .setLargeIcon(badgeBitmap)
+            .setSubText(brand.displayName)
+            .setContentTitle(callerName)
+            .setContentText(callDetail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(callDetail))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(fullScreenPendingIntent)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setDeleteIntent(declinePendingIntent)
+
+        if (item.hasPositiveAction) {
+            val answerIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_ANSWER_CALL
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_UID, item.notificationUid)
+            }
+            val answerPendingIntent = PendingIntent.getBroadcast(
+                context,
+                item.notificationUid xor 0x2F2F2F2F,
+                answerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, "Atender", answerPendingIntent)
+        }
+
+        val declineLabel = if (item.hasNegativeAction) "Recusar" else "Dispensar"
+        builder.addAction(0, declineLabel, declinePendingIntent)
+
+        NotificationManagerCompat.from(context).notify(ANCS_TAG, item.notificationUid, builder.build())
+    }
+
     /**
      * Dismisses a mirrored iOS notification when iOS sends an ANCS Removed event.
      */
     fun cancelIosNotification(context: Context, notificationUid: Int) {
         NotificationManagerCompat.from(context).cancel(ANCS_TAG, notificationUid)
+        CallRingerController.stopRinging(notificationUid)
+        BridgeStateRepository.clearActiveIncomingCallIfMatches(notificationUid)
+    }
+
+    /**
+     * Stops any active incoming-call vibration (e.g. when the BLE service disconnects).
+     */
+    fun stopCallRinging() {
+        CallRingerController.stopRinging()
     }
 
     /**

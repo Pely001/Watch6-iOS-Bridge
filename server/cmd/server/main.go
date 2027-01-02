@@ -52,12 +52,15 @@ func main() {
 		log.Println("[info] GEMINI_API_KEY nao configurada; transcricao de audio sob demanda desabilitada ate configurar.")
 	}
 
+	healthHandler := health.NewHandler(appStore)
+
 	protectedMux := http.NewServeMux()
 	whatsapp.NewHandler(waMgr, appStore, transcriber).RegisterRoutes(protectedMux)
 	telegram.NewHandler(tgSvc, transcriber).RegisterRoutes(protectedMux)
-	health.NewHandler().RegisterRoutes(protectedMux)
+	healthHandler.RegisterRoutes(protectedMux)
 
 	rootMux := http.NewServeMux()
+	healthHandler.RegisterPublicRoutes(rootMux)
 	// Unauthenticated liveness probe for Docker HEALTHCHECK and quick reachability check.
 	rootMux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -1,13 +1,15 @@
 # Watch6 Bridge Server (`/server`)
 
-Backend modular em Go (`whatsmeow` + SQLite via `modernc.org/sqlite`) para o módulo **WhatsApp via Homeserver** do **Watch6-iOS-Bridge**, já estruturado com namespace reservado para a futura **Fase 2 (Saúde)**.
+> **Uso pessoal / experimental:** este backend complementa a branch `feat/whatsapp-homeserver` do Watch6 iOS Bridge. Nunca publique seu `.env`, seu `API_TOKEN` ou o endereço real do seu servidor em repositórios públicos.
 
-## 1. Subir no Homeserver (Docker)
+Backend modular em Go (`whatsmeow` + `gotd/td` + SQLite via `modernc.org/sqlite`) para o servidor pessoal do **Watch6-iOS-Bridge** (WhatsApp, Telegram, Transcrição Gemini, Agenda de Contatos e Saúde + PWA).
+
+## 1. Subir no Servidor (Docker)
 
 ```bash
 cd server
 cp .env.example .env
-# Gere um token forte e coloque em API_TOKEN no .env:
+# Gere um token forte (64 hex chars) e coloque em API_TOKEN no .env:
 openssl rand -hex 32
 ```
 
@@ -21,52 +23,35 @@ docker compose logs -f bridge-server
 Nos logs aparecerá o código de 8 dígitos (`XXXX-XXXX`). No iPhone:
 **WhatsApp > Ajustes > Dispositivos Conectados > Conectar um dispositivo > Conectar com número de telefone**.
 
-> Também é possível parear a qualquer momento via API (ou direto pela tela do relógio em **Servidor WhatsApp > Parear**):
-> `POST /api/v1/whatsapp/sessions/default/pair` com `{"phone":"5511999999999"}`.
+## 2. Segurança recomendada na exposição de rede
 
-## 2. Conexão via LAN / Tailscale / Dev (`adb reverse`)
+- Mantenha `BIND_ADDR=127.0.0.1` no `.env` e exponha apenas via túnel HTTPS privado/controlado (**Tailscale Serve/Funnel** ou **Cloudflare Tunnel** com firewall bloqueando acesso direto na porta `8080`).
+- Todas as rotas `/api/v1/*` (exceto `/api/v1/health` que retorna apenas `{"ok":true}`) exigem `Authorization: Bearer <API_TOKEN>` e possuem rate limit contra força bruta.
+- A shell estática do PWA em `/health/` não contém nem exibe dados sem o `API_TOKEN`.
+- Para envio rápido ao relógio via ADB local durante setup:
+  ```bash
+  adb shell am start -n com.pmwatch.iosbridge/.MainActivity \
+    --es wa_setup_url "https://seu-host.sua-tailnet.ts.net" \
+    --es wa_setup_token "SEU_TOKEN_AQUI"
+  ```
 
-- **LAN do Homeserver:** `http://192.168.1.200:8080`
-- **Tailscale do Homeserver:** `http://100.102.191.3:8080`
-- **Dev local via USB/Wi-Fi ADB:** `adb reverse tcp:8080 tcp:8080` (`http://127.0.0.1:8080`)
-
-Para enviar a URL e o Bearer Token ao relógio sem digitar tudo na tela pequena (abre uma confirmação de 1 toque no relógio):
-
-```bash
-adb shell am start -n com.pmwatch.iosbridge/.MainActivity \
-  --es wa_setup_url "http://192.168.1.200:8080" \
-  --es wa_setup_token "SEU_TOKEN_AQUI"
-```
-
-## 3. Produção (Tailscale Funnel ou Cloudflare Tunnel)
-
-### Opção A — Tailscale Funnel (HTTPS automático sem domínio próprio)
-
-1. Habilite **HTTPS Certificates** e **Funnel** no painel do Tailscale (`login.tailscale.com/admin`).
-2. No homeserver, exponha a porta local `8080` via Funnel:
-   ```bash
-   tailscale funnel --bg 8080
-   ```
-3. Defina `BIND_ADDR=127.0.0.1` no `.env` (`docker compose up -d`) para restringir a porta `8080` apenas ao proxy local do Tailscale.
-4. No relógio, configure `https://seu-host.sua-tailnet.ts.net` com o mesmo `API_TOKEN`.
-
-### Opção B — Cloudflare Tunnel
-
-Aponte o `cloudflared` para `http://127.0.0.1:8080` (ou `http://watch6-bridge-server:8080` na mesma rede Docker), defina `BIND_ADDR=127.0.0.1` no `.env` e configure no relógio a URL `https://seu-subdominio.seudominio.com` com o mesmo `API_TOKEN`.
-
-## 4. Endpoints REST (`/api/v1`)
+## 3. Endpoints REST (`/api/v1`)
 
 Todas as rotas abaixo (exceto `/api/v1/health`) exigem `Authorization: Bearer <API_TOKEN>`:
 
 - `GET /api/v1/health` — liveness check (`{"ok":true}`)
-- `GET /api/v1/whatsapp/sessions` — lista sessões configuradas
-- `GET /api/v1/whatsapp/status` (ou `/sessions/{sessionId}/status`)
-- `POST /api/v1/whatsapp/pair` (ou `/sessions/{sessionId}/pair`) — gera código de 8 dígitos
-- `GET /api/v1/whatsapp/chats?limit=15` (ou `/sessions/{sessionId}/chats`)
-- `GET /api/v1/whatsapp/chats/{jid}/messages?limit=20` (ou `/sessions/{sessionId}/chats/{jid}/messages`)
-- `POST /api/v1/whatsapp/resolve` (ou `/sessions/{sessionId}/resolve`) — resolve notificação ANCS para JID
-- `POST /api/v1/whatsapp/messages` (ou `/sessions/{sessionId}/messages`) — envia texto idempotente (`clientMsgId`)
-- `GET /api/v1/telegram/status` — estado da sessão MTProto (requer `TELEGRAM_API_ID` e `TELEGRAM_API_HASH` no `.env`)
-- `POST /api/v1/telegram/auth/send-code` e `POST /api/v1/telegram/auth/verify` — login via código + 2FA
-- `GET /api/v1/telegram/chats`, `GET /api/v1/telegram/chats/{jid}/messages`, `POST /api/v1/telegram/resolve`, `POST /api/v1/telegram/messages`
-- `GET /api/v1/health/summary` — reservado para a Fase 2 (Saúde)
+- **WhatsApp:**
+  - `GET /api/v1/whatsapp/sessions`, `GET /api/v1/whatsapp/status`, `POST /api/v1/whatsapp/pair`
+  - `GET /api/v1/whatsapp/chats`, `GET /api/v1/whatsapp/chats/{jid}/messages`
+  - `POST /api/v1/whatsapp/resolve`, `POST /api/v1/whatsapp/messages`
+  - `POST /api/v1/whatsapp/messages/{messageId}/transcribe` — transcrição sob demanda via Gemini
+  - `GET /api/v1/whatsapp/contacts` e `GET /api/v1/whatsapp/contacts/resolve?q=...` — agenda do WhatsApp para identificar chamadas no relógio
+- **Telegram:**
+  - `GET /api/v1/telegram/status`, `POST /api/v1/telegram/auth/send-code`, `POST /api/v1/telegram/auth/verify`
+  - `GET /api/v1/telegram/chats`, `GET /api/v1/telegram/chats/{jid}/messages`
+  - `POST /api/v1/telegram/resolve`, `POST /api/v1/telegram/messages`
+  - `POST /api/v1/telegram/messages/{messageId}/transcribe`
+- **Saúde & PWA:**
+  - `POST /api/v1/health/sync` — grava métricas diárias e amostras de BPM
+  - `GET /api/v1/health/summary?days=14` — resumo para o PWA e relógio
+  - `GET /health/` — PWA estático para acompanhamento no iPhone Safari

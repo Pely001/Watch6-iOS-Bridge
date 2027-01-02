@@ -37,6 +37,8 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.pmwatch.iosbridge.ams.AmsConstants
+import com.pmwatch.iosbridge.ams.AmsProtocol
 import com.pmwatch.iosbridge.ancs.AncsConstants
 import com.pmwatch.iosbridge.ancs.AncsDataSourceAssembler
 import com.pmwatch.iosbridge.ancs.AncsDataSourceFrame
@@ -44,6 +46,7 @@ import com.pmwatch.iosbridge.ancs.AncsProtocol
 import com.pmwatch.iosbridge.ancs.AppBrandCatalog
 import com.pmwatch.iosbridge.ancs.IncomingUidDecision
 import com.pmwatch.iosbridge.ancs.ProcessedUidStore
+import com.pmwatch.iosbridge.health.HealthSyncManager
 import com.pmwatch.iosbridge.model.AncsEventId
 import com.pmwatch.iosbridge.model.AncsNotificationEvent
 import com.pmwatch.iosbridge.model.AncsParsedNotification
@@ -86,6 +89,8 @@ class AncsBridgeService : Service() {
     private var isScanning = false
     private var autoConnectScanMode = false
     private var isConnectingGatt = false
+    private var ancsSubscribed = false
+    private var amsSubscribed = false
     private var advertiseWithoutHidUuid = false
     private var advertiseWithoutScanResp = false
     private var originalAdapterName: String? = null
@@ -102,6 +107,7 @@ class AncsBridgeService : Service() {
         }
     }
     private val activeDismissibleUids = LinkedHashMap<Int, Boolean>()
+    private val activePositiveUids = LinkedHashMap<Int, Boolean>()
     private val appDisplayNameCache = LinkedHashMap<String, String>()
     private val pendingDebouncedUids = LinkedHashMap<Int, Runnable>()
     private val pendingAppNameNotifications = LinkedHashMap<String, MutableList<AncsParsedNotification>>()
@@ -338,7 +344,19 @@ class AncsBridgeService : Service() {
                     return@post
                 }
 
-                subscribeToAncsCharacteristics(gatt, device)
+                if (!ancsSubscribed) {
+                    subscribeToAncsCharacteristics(gatt, device)
+                } else {
+                    subscribeToAmsCharacteristicsIfPresent(gatt)
+                }
+            }
+        }
+
+        override fun onServiceChanged(gatt: BluetoothGatt) {
+            mainHandler.post {
+                if (gatt !== bluetoothGatt || !isRunning) return@post
+                logBridge("Serviços GATT alterados no iPhone; atualizando ANCS/AMS...")
+                gatt.discoverServices()
             }
         }
 
@@ -406,6 +424,7 @@ class AncsBridgeService : Service() {
         WearNotificationHelper.ensureChannels(this)
         loadAppDisplayNameCache()
         syncPreferencesToUiState()
+        HealthSyncManager.restoreMonitoringInBackground(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -419,7 +438,16 @@ class AncsBridgeService : Service() {
             ACTION_DISMISS_NOTIFICATION -> {
                 val uid = intent.getIntExtra(EXTRA_NOTIFICATION_UID, Int.MIN_VALUE)
                 if (uid != Int.MIN_VALUE) {
-                    dismissSingleNotification(uid)
+                    handleSingleNotificationAction(uid, AncsConstants.ACTION_ID_NEGATIVE)
+                }
+                if (!isRunning) stopSelf()
+                return if (isRunning) START_STICKY else START_NOT_STICKY
+            }
+
+            ACTION_ANSWER_CALL -> {
+                val uid = intent.getIntExtra(EXTRA_NOTIFICATION_UID, Int.MIN_VALUE)
+                if (uid != Int.MIN_VALUE) {
+                    handleSingleNotificationAction(uid, AncsConstants.ACTION_ID_POSITIVE)
                 }
                 if (!isRunning) stopSelf()
                 return if (isRunning) START_STICKY else START_NOT_STICKY
@@ -427,6 +455,15 @@ class AncsBridgeService : Service() {
 
             ACTION_CLEAR_ALL_NOTIFICATIONS -> {
                 dismissAllNotifications()
+                if (!isRunning) stopSelf()
+                return if (isRunning) START_STICKY else START_NOT_STICKY
+            }
+
+            ACTION_MEDIA_COMMAND -> {
+                val commandId = intent.getIntExtra(EXTRA_MEDIA_COMMAND_ID, -1)
+                if (commandId >= 0) {
+                    handleMediaCommand(commandId)
+                }
                 if (!isRunning) stopSelf()
                 return if (isRunning) START_STICKY else START_NOT_STICKY
             }
@@ -519,6 +556,7 @@ class AncsBridgeService : Service() {
     private fun cleanupAll() {
         isRunning = false
         isConnectingGatt = false
+        HealthSyncManager.stopHardwareStepObserver()
         mainHandler.removeCallbacksAndMessages(null)
         unregisterBluetoothReceivers()
         stopIosBleScan(timedOut = false)
@@ -533,6 +571,9 @@ class AncsBridgeService : Service() {
         clearPendingAncsRequests()
         pendingEvents.clear()
         activeDismissibleUids.clear()
+        activePositiveUids.clear()
+        WearNotificationHelper.stopCallRinging()
+        BridgeStateRepository.setActiveIncomingCall(null)
         scanResultsMap.clear()
         negotiatedMtu = DEFAULT_MTU
         reconnectAttempt = 0
@@ -975,6 +1016,9 @@ class AncsBridgeService : Service() {
     private fun closeClientGatt() {
         mainHandler.removeCallbacks(connectWatchdogRunnable)
         isConnectingGatt = false
+        ancsSubscribed = false
+        amsSubscribed = false
+        BridgeStateRepository.setMediaServiceAvailable(false)
         gattQueue.attachGatt(null)
         assembler.reset()
         val gatt = bluetoothGatt ?: return
@@ -1033,6 +1077,7 @@ class AncsBridgeService : Service() {
             ) { status ->
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     ancsRetryCount = 0
+                    ancsSubscribed = true
                     val label = safeDeviceLabel(device)
                     logBridge("Notification Source inscrito! Ponte ANCS ativa.")
                     BridgeStateRepository.updateStatus(
@@ -1042,12 +1087,106 @@ class AncsBridgeService : Service() {
                         connectedDeviceAddress = device.address,
                     )
                     updateForegroundStatus("Conectado • $label")
+                    subscribeToAmsCharacteristicsIfPresent(gatt)
                     mainHandler.removeCallbacks(relaxPriorityRunnable)
                     mainHandler.postDelayed(relaxPriorityRunnable, RELAX_PRIORITY_DELAY_MS)
                 } else {
                     handleSubscriptionFailure(device, "Notification Source", status)
                 }
             },
+        )
+    }
+
+    private fun subscribeToAmsCharacteristicsIfPresent(gatt: BluetoothGatt) {
+        val amsService = gatt.getService(AmsConstants.AMS_SERVICE_UUID)
+        if (amsService == null) {
+            amsSubscribed = false
+            BridgeStateRepository.setMediaServiceAvailable(false)
+            return
+        }
+        if (amsSubscribed) return
+
+        amsSubscribed = true
+        BridgeStateRepository.setMediaServiceAvailable(true)
+
+        gattQueue.enqueue(
+            GattOperationQueue.Operation.EnableNotification(
+                serviceUuid = AmsConstants.AMS_SERVICE_UUID,
+                characteristicUuid = AmsConstants.ENTITY_UPDATE_UUID,
+            ) { status ->
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    logBridge("Apple Media Service (AMS) inscrito! Controle offline ativo.")
+                    gattQueue.enqueue(
+                        GattOperationQueue.Operation.WriteCharacteristic(
+                            serviceUuid = AmsConstants.AMS_SERVICE_UUID,
+                            characteristicUuid = AmsConstants.ENTITY_UPDATE_UUID,
+                            payload = AmsProtocol.buildSubscribePlayerCommand(),
+                        ),
+                    )
+                    gattQueue.enqueue(
+                        GattOperationQueue.Operation.WriteCharacteristic(
+                            serviceUuid = AmsConstants.AMS_SERVICE_UUID,
+                            characteristicUuid = AmsConstants.ENTITY_UPDATE_UUID,
+                            payload = AmsProtocol.buildSubscribeTrackCommand(),
+                        ),
+                    )
+                    gattQueue.enqueue(
+                        GattOperationQueue.Operation.WriteCharacteristic(
+                            serviceUuid = AmsConstants.AMS_SERVICE_UUID,
+                            characteristicUuid = AmsConstants.ENTITY_UPDATE_UUID,
+                            payload = AmsProtocol.buildSubscribeQueueCommand(),
+                        ),
+                    )
+                } else {
+                    amsSubscribed = false
+                    logBridge("Falha ao inscrever AMS Entity Update (status=$status)", isError = true)
+                }
+            },
+        )
+
+        gattQueue.enqueue(
+            GattOperationQueue.Operation.EnableNotification(
+                serviceUuid = AmsConstants.AMS_SERVICE_UUID,
+                characteristicUuid = AmsConstants.REMOTE_COMMAND_UUID,
+            ) { status ->
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    logBridge("Falha ao inscrever AMS Remote Command (status=$status)", isError = true)
+                }
+            },
+        )
+    }
+
+    private fun handleAmsEntityUpdate(bytes: ByteArray) {
+        val update = AmsProtocol.parseEntityUpdate(bytes) ?: return
+        BridgeStateRepository.applyMediaEntityUpdate(update)
+    }
+
+    private fun handleAmsRemoteCommandUpdate(bytes: ByteArray) {
+        val commands = AmsProtocol.parseSupportedCommands(bytes)
+        BridgeStateRepository.updateMediaSupportedCommands(commands)
+    }
+
+    private fun handleMediaCommand(commandId: Int) {
+        val gatt = bluetoothGatt
+        if (!isRunning || gatt == null) {
+            logBridge("Player: iPhone não conectado via Bluetooth", isError = true)
+            return
+        }
+        if (!amsSubscribed) {
+            if (gatt.getService(AmsConstants.AMS_SERVICE_UUID) != null) {
+                subscribeToAmsCharacteristicsIfPresent(gatt)
+            } else {
+                logBridge("AMS ainda não publicado pelo iPhone; atualizando serviços...")
+                gatt.discoverServices()
+                return
+            }
+        }
+        gattQueue.enqueue(
+            GattOperationQueue.Operation.WriteCharacteristic(
+                serviceUuid = AmsConstants.AMS_SERVICE_UUID,
+                characteristicUuid = AmsConstants.REMOTE_COMMAND_UUID,
+                payload = AmsProtocol.buildRemoteCommand(commandId),
+            ),
         )
     }
 
@@ -1084,6 +1223,8 @@ class AncsBridgeService : Service() {
         when (uuid) {
             AncsConstants.NOTIFICATION_SOURCE_UUID -> handleNotificationSourcePacket(bytes)
             AncsConstants.DATA_SOURCE_UUID -> handleDataSourceChunk(bytes)
+            AmsConstants.ENTITY_UPDATE_UUID -> handleAmsEntityUpdate(bytes)
+            AmsConstants.REMOTE_COMMAND_UUID -> handleAmsRemoteCommandUpdate(bytes)
         }
     }
 
@@ -1110,6 +1251,7 @@ class AncsBridgeService : Service() {
                 pendingDebouncedUids.remove(event.notificationUid)?.let { mainHandler.removeCallbacks(it) }
                 pendingEvents.remove(event.notificationUid)
                 activeDismissibleUids.remove(event.notificationUid)
+                activePositiveUids.remove(event.notificationUid)
                 BridgeStateRepository.removeRecentNotification(event.notificationUid)
                 WearNotificationHelper.cancelIosNotification(this, event.notificationUid)
                 return
@@ -1151,7 +1293,8 @@ class AncsBridgeService : Service() {
             )
         }
         pendingDebouncedUids[event.notificationUid] = fetchRunnable
-        mainHandler.postDelayed(fetchRunnable, DEBOUNCE_UID_MS)
+        val delayMs = if (event.categoryId == AncsConstants.CATEGORY_INCOMING_CALL) 0L else DEBOUNCE_UID_MS
+        mainHandler.postDelayed(fetchRunnable, delayMs)
     }
 
     private fun handleDataSourceChunk(bytes: ByteArray) {
@@ -1173,6 +1316,7 @@ class AncsBridgeService : Service() {
             categoryId = event?.categoryId ?: parsed.categoryId,
             isSilent = event?.isSilent ?: false,
             isPreExisting = event?.isPreExisting ?: false,
+            hasPositiveAction = event?.hasPositiveAction ?: false,
             hasNegativeAction = event?.hasNegativeAction ?: false,
         )
 
@@ -1234,6 +1378,10 @@ class AncsBridgeService : Service() {
             activeDismissibleUids.keys.firstOrNull()?.let { activeDismissibleUids.remove(it) }
         }
         activeDismissibleUids[finalNotification.notificationUid] = finalNotification.hasNegativeAction
+        if (activePositiveUids.size >= 128) {
+            activePositiveUids.keys.firstOrNull()?.let { activePositiveUids.remove(it) }
+        }
+        activePositiveUids[finalNotification.notificationUid] = finalNotification.hasPositiveAction
 
         BridgeStateRepository.recordReceivedNotification(
             uid = finalNotification.notificationUid,
@@ -1244,23 +1392,35 @@ class AncsBridgeService : Service() {
             message = summary,
             supportsDismiss = finalNotification.hasNegativeAction,
         )
-        logBridge("[${brand.displayName}] ${finalNotification.title}: $summary")
+        if (finalNotification.categoryId == AncsConstants.CATEGORY_INCOMING_CALL) {
+            logBridge(
+                "Chamada ANCS: app=${finalNotification.appIdentifier} title='${finalNotification.title}' sub='${finalNotification.subtitle}' msg='${finalNotification.message}'",
+            )
+        } else {
+            logBridge("[${brand.displayName}] ${finalNotification.title}: $summary")
+        }
         WearNotificationHelper.postIosNotification(this, finalNotification)
     }
 
-    private fun dismissSingleNotification(uid: Int) {
+    private fun handleSingleNotificationAction(uid: Int, actionId: Int) {
         processedUidStore.markProcessed(uid)
         BridgeStateRepository.removeRecentNotification(uid)
         WearNotificationHelper.cancelIosNotification(this, uid)
         val supportsNegative = activeDismissibleUids.remove(uid) ?: true
+        val supportsPositive = activePositiveUids.remove(uid) ?: false
+        val supported = if (actionId == AncsConstants.ACTION_ID_POSITIVE) supportsPositive else supportsNegative
 
         if (isRunning &&
             bluetoothGatt != null &&
             BridgeStateRepository.uiState.value.stage == ConnectionStage.SUBSCRIBED &&
-            supportsNegative
+            supported
         ) {
-            enqueuePerformNegativeAction(uid)
-            logBridge("Notificação $uid marcada como lida no iPhone")
+            enqueuePerformAction(uid, actionId)
+            if (actionId == AncsConstants.ACTION_ID_POSITIVE) {
+                logBridge("Ação positiva (Atender) enviada ao iPhone para UID $uid")
+            } else {
+                logBridge("Notificação/chamada $uid dispensada no iPhone")
+            }
         }
     }
 
@@ -1278,6 +1438,7 @@ class AncsBridgeService : Service() {
         allMap.keys.forEach { uid -> WearNotificationHelper.cancelIosNotification(this, uid) }
         BridgeStateRepository.clearRecentNotifications()
         activeDismissibleUids.clear()
+        activePositiveUids.clear()
 
         if (isRunning &&
             bluetoothGatt != null &&
@@ -1286,15 +1447,15 @@ class AncsBridgeService : Service() {
             allMap.entries
                 .filter { it.value }
                 .take(MAX_BATCH_DISMISS)
-                .forEach { (uid, _) -> enqueuePerformNegativeAction(uid) }
+                .forEach { (uid, _) -> enqueuePerformAction(uid, AncsConstants.ACTION_ID_NEGATIVE) }
         }
         logBridge("${allMap.size} notificação(ões) marcada(s) como lida(s)")
     }
 
-    private fun enqueuePerformNegativeAction(uid: Int) {
+    private fun enqueuePerformAction(uid: Int, actionId: Int) {
         val payload = AncsProtocol.buildPerformNotificationActionCommand(
             notificationUid = uid,
-            actionId = AncsConstants.ACTION_ID_NEGATIVE,
+            actionId = actionId,
         )
         gattQueue.enqueue(
             GattOperationQueue.Operation.WriteCharacteristic(
@@ -1524,9 +1685,20 @@ class AncsBridgeService : Service() {
         const val ACTION_SCAN_IOS = "com.pmwatch.iosbridge.action.SCAN_IOS"
         const val ACTION_CONNECT_DEVICE = "com.pmwatch.iosbridge.action.CONNECT_DEVICE"
         const val ACTION_DISMISS_NOTIFICATION = "com.pmwatch.iosbridge.action.DISMISS_NOTIFICATION"
+        const val ACTION_ANSWER_CALL = "com.pmwatch.iosbridge.action.ANSWER_CALL"
         const val ACTION_CLEAR_ALL_NOTIFICATIONS = "com.pmwatch.iosbridge.action.CLEAR_ALL_NOTIFICATIONS"
+        const val ACTION_MEDIA_COMMAND = "com.pmwatch.iosbridge.action.MEDIA_COMMAND"
         const val EXTRA_DEVICE_ADDRESS = "extra_device_address"
         const val EXTRA_NOTIFICATION_UID = "extra_notification_uid"
+        const val EXTRA_MEDIA_COMMAND_ID = "extra_media_command_id"
+
+        fun sendMediaCommand(context: Context, commandId: Int) {
+            val intent = Intent(context, AncsBridgeService::class.java).apply {
+                action = ACTION_MEDIA_COMMAND
+                putExtra(EXTRA_MEDIA_COMMAND_ID, commandId)
+            }
+            runCatching { context.startService(intent) }
+        }
 
         private const val TAG = "AncsBridgeService"
         private const val SERVICE_NOTIFICATION_ID = 1001

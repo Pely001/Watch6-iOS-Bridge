@@ -33,6 +33,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/whatsapp/sessions/{sessionId}/pair", h.handlePair)
 	mux.HandleFunc("GET /api/v1/whatsapp/sessions/{sessionId}/chats", h.handleListChats)
 	mux.HandleFunc("GET /api/v1/whatsapp/sessions/{sessionId}/chats/{jid}/messages", h.handleListMessages)
+	mux.HandleFunc("GET /api/v1/whatsapp/sessions/{sessionId}/contacts", h.handleListContacts)
+	mux.HandleFunc("GET /api/v1/whatsapp/sessions/{sessionId}/contacts/resolve", h.handleResolveContact)
 	mux.HandleFunc("POST /api/v1/whatsapp/sessions/{sessionId}/resolve", h.handleResolve)
 	mux.HandleFunc("POST /api/v1/whatsapp/sessions/{sessionId}/messages", h.handleSendMessage)
 	mux.HandleFunc("POST /api/v1/whatsapp/sessions/{sessionId}/messages/{messageId}/transcribe", h.handleTranscribeMessage)
@@ -42,6 +44,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/whatsapp/pair", h.handlePair)
 	mux.HandleFunc("GET /api/v1/whatsapp/chats", h.handleListChats)
 	mux.HandleFunc("GET /api/v1/whatsapp/chats/{jid}/messages", h.handleListMessages)
+	mux.HandleFunc("GET /api/v1/whatsapp/contacts", h.handleListContacts)
+	mux.HandleFunc("GET /api/v1/whatsapp/contacts/resolve", h.handleResolveContact)
 	mux.HandleFunc("POST /api/v1/whatsapp/resolve", h.handleResolve)
 	mux.HandleFunc("POST /api/v1/whatsapp/messages", h.handleSendMessage)
 	mux.HandleFunc("POST /api/v1/whatsapp/messages/{messageId}/transcribe", h.handleTranscribeMessage)
@@ -231,6 +235,62 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		"timestamp": ts,
 		"duplicate": duplicate,
 	})
+}
+
+func (h *Handler) handleListContacts(w http.ResponseWriter, r *http.Request) {
+	sessionID, contacts, err := h.loadSessionContacts(r)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"sessionId": sessionID,
+		"count":     len(contacts),
+		"contacts":  contacts,
+	})
+}
+
+func (h *Handler) handleResolveContact(w http.ResponseWriter, r *http.Request) {
+	sessionID, contacts, err := h.loadSessionContacts(r)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeErr(w, http.StatusBadRequest, "parametro q obrigatorio")
+		return
+	}
+	contact, ok := MatchCallerContact(contacts, query)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"sessionId": sessionID,
+			"matched":   false,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"sessionId": sessionID,
+		"matched":   true,
+		"contact":   contact,
+	})
+}
+
+func (h *Handler) loadSessionContacts(r *http.Request) (string, []CallerContact, error) {
+	sessionID := h.resolveSessionID(r)
+	sess, err := h.mgr.GetSession(sessionID)
+	if err != nil {
+		return "", nil, err
+	}
+	chats, err := h.appStore.ListChats(r.Context(), sessionID, 500)
+	if err != nil {
+		return "", nil, err
+	}
+	contacts, err := sess.ListCallerContacts(r.Context(), chats)
+	if err != nil {
+		return "", nil, err
+	}
+	return sessionID, contacts, nil
 }
 
 func (h *Handler) handleTranscribeMessage(w http.ResponseWriter, r *http.Request) {

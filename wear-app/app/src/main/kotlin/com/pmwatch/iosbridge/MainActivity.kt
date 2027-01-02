@@ -23,6 +23,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pmwatch.iosbridge.ble.AncsBridgeService
+import com.pmwatch.iosbridge.health.HealthLocalStore
+import com.pmwatch.iosbridge.health.HealthSyncManager
 import com.pmwatch.iosbridge.notification.NotificationActionReceiver
 import com.pmwatch.iosbridge.notification.WearNotificationHelper
 import com.pmwatch.iosbridge.state.BridgeStateRepository
@@ -57,6 +59,11 @@ class MainActivity : ComponentActivity() {
         BridgeStateRepository.setSkipPreExistingOnConnect(prefs.getBoolean("skip_pre_existing_on_connect", true))
         BridgeStateRepository.setAutoStartOnBoot(prefs.getBoolean("auto_start_on_boot", true))
         BridgeStateRepository.setServerConfig(ServerConfigStore.load(this))
+        val healthSnap = HealthLocalStore.load(this)
+        BridgeStateRepository.setHealthSnapshot(healthSnap)
+        if (healthSnap.monitoringEnabled) {
+            HealthSyncManager.schedulePeriodicSync(this)
+        }
         refreshBatteryOptimizationState()
         handleIncomingIntent(intent)
 
